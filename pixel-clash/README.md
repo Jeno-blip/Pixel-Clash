@@ -77,21 +77,19 @@ npm run build
    `https://pixel-clash-yourname.vercel.app` (no trailing slash).
 3. In Vercel, import the same repository with the project root set to the
    repository root. `vercel.json` builds `web/dist`.
-4. Add `VITE_SOCKET_URL` to Vercel's build environment, using the Render
-   service URL such as `https://pixel-clash-realtime.onrender.com` (no
-   `/health` path and no trailing slash).
+4. The production client defaults to the deployed Render service. To override
+   it, set `VITE_SOCKET_URL` in Vercel's build environment to the Render
+   service URL (no `/health` path or trailing slash).
 5. Redeploy Vercel after setting the environment variable.
 6. Confirm `https://your-render-service.onrender.com/health` returns JSON with
    `"status":"ok"`, then open the Vercel site in two separate browser sessions
    to create/join a room.
 
-`VITE_SOCKET_URL` is embedded into the client at build time. The production
-client intentionally does not fall back to the Vercel origin: doing so sends
-Socket.IO polling requests to the static site instead of the Render server,
-which commonly appears as `xhr poll error`. If multiplayer reports a missing
-or invalid server URL, set the Vercel variable and redeploy. If the client has
-the correct Render URL but still cannot connect, check that the Render service
-is healthy and `ALLOWED_ORIGINS` exactly matches the Vercel origin.
+`VITE_SOCKET_URL` is embedded into the client at build time. If it is unset,
+the production client uses the configured Render service rather than the
+Vercel origin. If you override it, redeploy Vercel after changing the variable.
+If the client cannot connect, check that the Render service is healthy and
+`ALLOWED_ORIGINS` exactly matches the Vercel origin.
 
 Socket.IO uses HTTPS/WSS automatically when the Vercel page and Render URL
 use HTTPS. The Render service currently stores rooms in memory; a Render

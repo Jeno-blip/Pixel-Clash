@@ -44,7 +44,8 @@ type MatchState = { status: string; winner: number | null; fighters: any[]; time
 
 const PROFILE_KEY = "pixel-clash-browser-profile-v1";
 const ROOM_KEY = "pixel-clash-active-room-v1";
-const SOCKET_URL = (import.meta.env.VITE_SOCKET_URL ?? (import.meta.env.DEV ? "http://localhost:3001" : "")).trim();
+const SOCKET_URL = import.meta.env.VITE_SOCKET_URL?.trim()
+  || (import.meta.env.DEV ? "http://localhost:3001" : "https://pixel-clash-vvr5.onrender.com");
 const DEFAULT_COSMETICS: Cosmetics = {
   primary: "#44c2ef",
   accent: "#ffad43",
