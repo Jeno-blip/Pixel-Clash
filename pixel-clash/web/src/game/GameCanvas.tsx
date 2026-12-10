@@ -1,0 +1,89 @@
+import { useEffect, useRef } from "react";
+import Phaser from "phaser";
+import type { Socket } from "socket.io-client";
+import { PixelClashScene } from "./PixelClashScene";
+
+type GameMode = "solo" | "adventure" | "training" | "online";
+type Cosmetics = {
+  primary: string;
+  accent: string;
+  skin: string;
+  hair: string;
+  hairStyle: "short" | "spiky" | "long";
+  headband: boolean;
+  height: number;
+};
+type GameProfile = {
+  quality: "LOW" | "MEDIUM" | "HIGH";
+  difficulty: "EASY" | "NORMAL" | "HARD";
+};
+
+export default function GameCanvas({
+  mode, characterId, cosmetics, stage, socket, initialMatch, quality, difficulty, onResult,
+}: {
+  mode: GameMode;
+  characterId: string;
+  cosmetics: Cosmetics;
+  stage: number;
+  socket: Socket | null;
+  initialMatch: any;
+  quality: GameProfile["quality"];
+  difficulty: GameProfile["difficulty"];
+  onResult: (winner: number | null) => void;
+}) {
+  const parent = useRef<HTMLDivElement>(null);
+  const sceneRef = useRef<PixelClashScene | null>(null);
+  const callbackRef = useRef(onResult);
+  callbackRef.current = onResult;
+
+  useEffect(() => {
+    if (!parent.current) return;
+    const scene = new PixelClashScene({
+      mode, characterId, cosmetics, stage, socket, initialMatch, quality, difficulty,
+      onResult: (winner) => callbackRef.current(winner),
+    });
+    sceneRef.current = scene;
+    const game = new Phaser.Game({
+      type: Phaser.AUTO,
+      parent: parent.current,
+      width: 960,
+      height: 540,
+      backgroundColor: "#101523",
+      pixelArt: true,
+      roundPixels: true,
+      render: { antialias: false, pixelArt: true },
+      scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
+      scene,
+    });
+    return () => {
+      sceneRef.current = null;
+      game.destroy(true);
+    };
+  }, [mode, characterId, JSON.stringify(cosmetics), stage, socket, quality, difficulty]);
+
+  const touch = (key: string, value: boolean) => sceneRef.current?.setTouchInput(key, value);
+  const touchButton = (label: string, key: string, action = key) => (
+    <button
+      key={key}
+      onPointerDown={(event) => { event.preventDefault(); touch(action, true); }}
+      onPointerUp={() => touch(action, false)}
+      onPointerLeave={() => touch(action, false)}
+      onPointerCancel={() => touch(action, false)}
+    >{label}</button>
+  );
+  return (
+    <div className="game-frame">
+      <div className="phaser-host" ref={parent} />
+      <div className="touch-controls">
+        <div className="touch-cluster">
+          {touchButton("←", "left")}{touchButton("→", "right")}
+          {touchButton("J", "punch", "lightPunch")}{touchButton("K", "heavy", "heavyPunch")}
+        </div>
+        <div className="touch-cluster">
+          {touchButton("W", "jump")}{touchButton("GUARD", "block")}
+          {touchButton("KICK", "kick")}{touchButton("U", "special")}
+        </div>
+      </div>
+    </div>
+  );
+}

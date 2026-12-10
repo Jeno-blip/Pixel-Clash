@@ -1,0 +1,22 @@
+{
+  "name": "pixel-clash",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "web",
+    "server"
+  ],
+  "overrides": {
+    "ws": "^8.23.2",
+    "engine.io-client@6.6.8": {
+      "ws": "^8.23.2"
+    }
+  },
+  "scripts": {
+    "dev": "npm --workspace web run dev",
+    "dev:server": "npm --workspace server run dev",
+    "build": "npm --workspace web run build",
+    "start": "npm --workspace server start",
+    "test": "node --test server/test/RoomManager.test.js server/test/combat.test.js server/test/combat-animations.test.js server/test/integration.test.js"
+  }
+}

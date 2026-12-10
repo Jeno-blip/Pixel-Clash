@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: pixel-clash-realtime
+    runtime: node
+    plan: starter
+    buildCommand: npm install --omit=dev
+    startCommand: npm run start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: ALLOWED_ORIGINS
+        sync: false

@@ -1,0 +1,642 @@
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { io, type Socket } from "socket.io-client";
+import { CHARACTERS } from "../../shared/combat.js";
+
+const GameCanvas = lazy(() => import("./game/GameCanvas"));
+
+type View = "menu" | "lobby" | "customize" | "settings" | "game";
+type GameMode = "solo" | "adventure" | "training" | "online";
+type Cosmetics = {
+  primary: string;
+  accent: string;
+  skin: string;
+  hair: string;
+  hairStyle: "short" | "spiky" | "long";
+  headband: boolean;
+  height: number;
+};
+type Profile = {
+  playerToken: string;
+  characterId: string;
+  cosmetics: Cosmetics;
+  xp: number;
+  level: number;
+  difficulty: "EASY" | "NORMAL" | "HARD";
+  quality: "LOW" | "MEDIUM" | "HIGH";
+  volume: number;
+};
+type RoomPlayer = {
+  seat: number;
+  name: string;
+  characterId: string;
+  cosmetics: Cosmetics;
+  ready: boolean;
+  connected: boolean;
+  rematchRequested: boolean;
+};
+type Room = {
+  roomCode: string;
+  status: string;
+  countdownEndsAt: number;
+  players: RoomPlayer[];
+};
+type MatchState = { status: string; winner: number | null; fighters: any[]; timer: number; revision?: number };
+
+const PROFILE_KEY = "pixel-clash-browser-profile-v1";
+const ROOM_KEY = "pixel-clash-active-room-v1";
+const SOCKET_URL = (import.meta.env.VITE_SOCKET_URL ?? (import.meta.env.DEV ? "http://localhost:3001" : "")).trim();
+const DEFAULT_COSMETICS: Cosmetics = {
+  primary: "#44c2ef",
+  accent: "#ffad43",
+  skin: "#e6b287",
+  hair: "#292437",
+  hairStyle: "spiky",
+  headband: false,
+  height: 1,
+};
+
+function createToken() {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
+  return `player-${Date.now()}-${Math.random().toString(36).slice(2, 14)}`;
+}
+
+function loadProfile(): Profile {
+  const fallback: Profile = {
+    playerToken: createToken(),
+    characterId: "blaze",
+    cosmetics: DEFAULT_COSMETICS,
+    xp: 0,
+    level: 1,
+    difficulty: "NORMAL",
+    quality: "HIGH",
+    volume: 70,
+  };
+  try {
+    const stored = localStorage.getItem(PROFILE_KEY);
+    if (!stored) return fallback;
+    const parsed = JSON.parse(stored);
+    return {
+      ...fallback,
+      ...parsed,
+      playerToken: typeof parsed.playerToken === "string" ? parsed.playerToken : fallback.playerToken,
+      cosmetics: { ...DEFAULT_COSMETICS, ...parsed.cosmetics },
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function App() {
+  const [profile, setProfile] = useState<Profile>(loadProfile);
+  const [page, setPage] = useState<View>(() => localStorage.getItem(ROOM_KEY) ? "lobby" : "menu");
+  const [gameMode, setGameMode] = useState<GameMode>("solo");
+  const [stage, setStage] = useState(0);
+  const [socket, setSocket] = useState<Socket | null>(null);
+  const socketRef = useRef<Socket | null>(null);
+  const [networkEnabled, setNetworkEnabled] = useState(() => Boolean(localStorage.getItem(ROOM_KEY)));
+  const [connected, setConnected] = useState(false);
+  const [room, setRoom] = useState<Room | null>(null);
+  const [seat, setSeat] = useState<number | null>(null);
+  const [roomCodeInput, setRoomCodeInput] = useState(new URLSearchParams(window.location.search).get("room")?.toUpperCase() ?? "");
+  const [matchState, setMatchState] = useState<MatchState | null>(null);
+  const [notice, setNotice] = useState("");
+  const [connectionError, setConnectionError] = useState("");
+  const [gameKey, setGameKey] = useState(0);
+  const [gameResult, setGameResult] = useState<number | null | undefined>(undefined);
+  const [returnAfterCustomize, setReturnAfterCustomize] = useState<View>("menu");
+
+  useEffect(() => {
+    localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+  }, [profile]);
+
+  useEffect(() => {
+    if (!networkEnabled) return;
+    if (!SOCKET_URL || !/^https?:\/\//i.test(SOCKET_URL)) {
+      setConnected(false);
+      setConnectionError("Multiplayer server URL is missing or invalid. Set VITE_SOCKET_URL to your Render service URL and redeploy the Vercel site.");
+      return;
+    }
+    const newSocket = io(SOCKET_URL, {
+      auth: { playerToken: profile.playerToken },
+      reconnection: true,
+      timeout: 8_000,
+      transports: ["websocket", "polling"],
+      tryAllTransports: true,
+    });
+    socketRef.current = newSocket;
+    setSocket(newSocket);
+    let sawRoomAfterConnect = false;
+    let resumeTimer: number | undefined;
+    newSocket.on("connect", () => {
+      setConnected(true);
+      setConnectionError("");
+      if (localStorage.getItem(ROOM_KEY)) {
+        sawRoomAfterConnect = false;
+        window.clearTimeout(resumeTimer);
+        resumeTimer = window.setTimeout(() => {
+          if (!sawRoomAfterConnect && newSocket.connected) {
+            localStorage.removeItem(ROOM_KEY);
+            setRoom(null);
+            setSeat(null);
+            setMatchState(null);
+            setConnectionError("Your previous room is no longer available. Create or join another room.");
+            setPage("lobby");
+          }
+        }, 1_800);
+      }
+    });
+    newSocket.on("connect_error", (error: Error) => {
+      setConnected(false);
+      const description = "description" in error && error.description ? ` (${String(error.description)})` : "";
+      console.error("Pixel Clash multiplayer connection failed", { url: SOCKET_URL, error });
+      setConnectionError(`Multiplayer connection failed: ${error.message}${description}. Check the Render service is live, Vercel VITE_SOCKET_URL, and Render ALLOWED_ORIGINS.`);
+    });
+    newSocket.on("disconnect", () => setConnected(false));
+    newSocket.on("room:update", (nextRoom: Room) => {
+      sawRoomAfterConnect = true;
+      window.clearTimeout(resumeTimer);
+      setRoom(nextRoom);
+      setNotice("");
+      localStorage.setItem(ROOM_KEY, nextRoom.roomCode);
+      if (nextRoom.status === "countdown" || nextRoom.status === "fight") {
+        setGameResult(undefined);
+        setMatchState(null);
+      }
+      if (["fight", "paused", "finished"].includes(nextRoom.status)) {
+        setGameMode("online");
+        setPage("game");
+      } else {
+        setPage("lobby");
+      }
+    });
+    newSocket.on("room:resumed", (data: { roomCode: string; seat: number }) => {
+      sawRoomAfterConnect = true;
+      window.clearTimeout(resumeTimer);
+      setSeat(data.seat);
+      localStorage.setItem(ROOM_KEY, data.roomCode);
+      setNotice("Reconnected to your room.");
+    });
+    newSocket.on("match:state", (state: MatchState) => setMatchState(state));
+    newSocket.on("room:notice", (data: { message: string }) => setNotice(data.message));
+    newSocket.on("room:ended", (data: { message: string }) => {
+      setNotice(data.message);
+      setRoom(null);
+      setSeat(null);
+      setMatchState(null);
+      setPage("lobby");
+      localStorage.removeItem(ROOM_KEY);
+    });
+    return () => {
+      window.clearTimeout(resumeTimer);
+      newSocket.removeAllListeners();
+      newSocket.disconnect();
+      if (socketRef.current === newSocket) socketRef.current = null;
+      setSocket(null);
+      setConnected(false);
+    };
+  }, [networkEnabled, profile.playerToken]);
+
+  const patchProfile = useCallback((patch: Partial<Profile>) => {
+    setProfile((current) => ({ ...current, ...patch }));
+  }, []);
+
+  const patchCosmetics = useCallback((patch: Partial<Cosmetics>) => {
+    setProfile((current) => ({
+      ...current,
+      cosmetics: { ...current.cosmetics, ...patch },
+    }));
+  }, []);
+
+  const enterMultiplayer = () => {
+    setNotice("");
+    setConnectionError("");
+    setPage("lobby");
+    setNetworkEnabled(true);
+  };
+
+  const sendRoomAction = (event: string, payload: object) => {
+    const currentSocket = socketRef.current;
+    if (!currentSocket?.connected) {
+      setConnectionError("Waiting for the multiplayer server connection.");
+      return;
+    }
+    currentSocket.emit(event, payload, (result: { ok: boolean; error?: string; roomCode?: string; seat?: number }) => {
+      if (!result?.ok) {
+        setConnectionError(result?.error ?? "The multiplayer request failed.");
+        return;
+      }
+      setConnectionError("");
+      if (result.roomCode) {
+        localStorage.setItem(ROOM_KEY, result.roomCode);
+        setSeat(result.seat ?? null);
+      }
+    });
+  };
+
+  const createRoom = () => sendRoomAction("room:create", {
+    token: profile.playerToken, characterId: profile.characterId, cosmetics: profile.cosmetics,
+  });
+
+  const joinRoom = () => sendRoomAction("room:join", {
+    token: profile.playerToken, characterId: profile.characterId,
+    cosmetics: profile.cosmetics, roomCode: roomCodeInput,
+  });
+
+  const quickMatch = () => sendRoomAction("room:quick-match", {
+    token: profile.playerToken, characterId: profile.characterId, cosmetics: profile.cosmetics,
+  });
+
+  const changeOnlineCharacter = (characterId: string) => {
+    patchProfile({ characterId });
+    const character = CHARACTERS.find((fighter) => fighter.id === characterId);
+    if (character) patchCosmetics({ primary: character.color, accent: character.accent });
+    sendRoomAction("room:character", {
+      characterId,
+      cosmetics: { ...profile.cosmetics, ...(character ? { primary: character.color, accent: character.accent } : {}) },
+    });
+  };
+
+  const goCustomize = (returnPage: View) => {
+    setReturnAfterCustomize(returnPage);
+    setPage("customize");
+  };
+
+  const startLocalGame = (mode: Exclude<GameMode, "online">) => {
+    setGameMode(mode);
+    setGameResult(undefined);
+    setMatchState(null);
+    setPage("game");
+    setGameKey((current) => current + 1);
+  };
+
+  const reportResult = useCallback((winner: number | null) => {
+    setGameResult(winner);
+    if (winner === 0 && gameMode !== "online") {
+      setProfile((current) => {
+        const xp = current.xp + 50;
+        const level = Math.floor(xp / 200) + 1;
+        if (gameMode === "adventure") {
+          localStorage.setItem("pixel-clash-completed-stage", String(stage));
+        }
+        return { ...current, xp, level };
+      });
+    } else if (winner !== null && winner === seat) {
+      setProfile((current) => {
+        const xp = current.xp + 50;
+        return { ...current, xp, level: Math.floor(xp / 200) + 1 };
+      });
+    }
+  }, [gameMode, seat, stage]);
+
+  const closeRoom = () => {
+    const finish = () => {
+      socketRef.current?.disconnect();
+      setNetworkEnabled(false);
+      setSocket(null);
+      setRoom(null);
+      setSeat(null);
+      setMatchState(null);
+      setPage("menu");
+      localStorage.removeItem(ROOM_KEY);
+    };
+    if (socketRef.current?.connected) socketRef.current.emit("room:leave", finish);
+    else finish();
+  };
+
+  const exitGame = () => {
+    if (gameMode === "online") {
+      setPage("lobby");
+      return;
+    }
+    setGameResult(undefined);
+    setPage("menu");
+  };
+
+  const goHome = () => {
+    if (networkEnabled) closeRoom();
+    else {
+      setPage("menu");
+      setGameResult(undefined);
+    }
+  };
+
+  const restartLocalGame = () => {
+    if (gameMode === "adventure" && gameResult === 0) setStage((current) => current + 1);
+    setGameResult(undefined);
+    setGameKey((current) => current + 1);
+  };
+
+  const copyRoomLink = async () => {
+    if (!room) return;
+    const link = new URL(window.location.href);
+    link.searchParams.set("room", room.roomCode);
+    try {
+      await navigator.clipboard.writeText(link.toString());
+      setNotice("Room invitation link copied.");
+    } catch {
+      setNotice(`Copy this invite link: ${link.toString()}`);
+    }
+  };
+
+  const copyRoomCode = async () => {
+    if (!room) return;
+    try {
+      await navigator.clipboard.writeText(room.roomCode);
+      setNotice("Room code copied.");
+    } catch {
+      setNotice(`Room code: ${room.roomCode}`);
+    }
+  };
+
+  const fullscreen = () => {
+    if (!document.fullscreenElement) void document.documentElement.requestFullscreen?.();
+    else void document.exitFullscreen?.();
+  };
+
+  return (
+    <main className="app-shell">
+      <header className="topbar">
+        <button className="brand" onClick={goHome} aria-label="Pixel Clash home">
+          <span className="brand-mark">PX</span>
+          <span>PIXEL <b>CLASH</b></span>
+        </button>
+        <div className="topbar-right">
+          <span className="profile-chip">{profile.characterId.toUpperCase()} · LV {profile.level} · {profile.xp} XP</span>
+          {page === "game" && <button className="icon-button" onClick={fullscreen} title="Toggle fullscreen">⛶</button>}
+        </div>
+      </header>
+
+      <div className="scanlines" aria-hidden="true" />
+      {page === "menu" && (
+        <section className="menu-screen">
+          <div className="menu-art">
+            <div className="moon" />
+            <div className="cityline cityline-back" />
+            <div className="cityline cityline-front" />
+            <FighterPortrait characterId={profile.characterId} cosmetics={profile.cosmetics} />
+            <div className="title-lockup">
+              <span className="eyebrow">ADVENTURE ARENA</span>
+              <h1>PIXEL<br /><em>CLASH</em></h1>
+              <p>Fight your way forward.</p>
+            </div>
+          </div>
+          <div className="menu-panel">
+            <div className="section-label">SELECT MODE</div>
+            <MenuButton title="ADVENTURE MODE" detail="Battle through the worlds" icon="01" onClick={() => startLocalGame("adventure")} />
+            <MenuButton title="SOLO VS AI" detail="Fight a CPU opponent" icon="02" onClick={() => startLocalGame("solo")} />
+            <MenuButton title="ONLINE MULTIPLAYER" detail="Invite a friend or quick match" icon="03" onClick={enterMultiplayer} />
+            <MenuButton title="PRIVATE ROOM" detail="Create or join by room code" icon="04" onClick={enterMultiplayer} />
+            <MenuButton title="TRAINING" detail="Practice attacks and movement" icon="05" onClick={() => startLocalGame("training")} />
+            <div className="menu-footer">
+              <button onClick={() => goCustomize("menu")}>CUSTOMIZE / SELECT FIGHTER</button>
+              <button onClick={() => setPage("settings")}>SETTINGS</button>
+            </div>
+            <div className="offline-note"><span className="status-dot" /> SOLO MODES WORK OFFLINE</div>
+          </div>
+        </section>
+      )}
+
+      {page === "lobby" && (
+        <section className="content-card lobby-screen">
+          <div className="section-label">ONLINE MATCHMAKING</div>
+          <h2>FIGHT A FRIEND</h2>
+          <p className="muted">Create a private room or join with a code. The match starts after both players are ready.</p>
+          <div className={`connection-line ${connected ? "connected" : ""}`}>
+            <span className="status-dot" /> {connected ? "SERVER CONNECTED" : "CONNECTING TO MULTIPLAYER"}
+          </div>
+          {connectionError && <p className="error-message">{connectionError}</p>}
+          {notice && <p className="notice-message">{notice}</p>}
+          {room ? (
+            <div className="room-panel">
+              <div className="room-code-block">
+                <span className="eyebrow">ROOM CODE</span>
+                <strong>{room.roomCode}</strong>
+                <button className="small-button" onClick={copyRoomCode}>COPY ROOM CODE</button>
+                <button className="small-button" onClick={copyRoomLink}>COPY INVITE LINK</button>
+              </div>
+              <div className="lobby-players">
+                {room.players.map((player) => {
+                  const character = CHARACTERS.find((item) => item.id === player.characterId) ?? CHARACTERS[0];
+                  return (
+                    <div className="lobby-player" key={player.seat}>
+                      <FighterPortrait characterId={character.id} cosmetics={player.cosmetics} compact />
+                      <div><b>{player.name}</b><span>{character.name} · {player.connected ? "CONNECTED" : "RECONNECTING"}</span></div>
+                      <strong className={player.ready ? "ready-word" : "not-ready"}>{player.ready ? "READY" : "NOT READY"}</strong>
+                    </div>
+                  );
+                })}
+                {room.players.length < 2 && <div className="waiting-player">WAITING FOR PLAYER 2…</div>}
+              </div>
+              {room.status === "waiting" || room.status === "lobby" ? (
+                <>
+                  <label className="field-label">YOUR FIGHTER
+                    <select value={profile.characterId} onChange={(event) => changeOnlineCharacter(event.target.value)}>
+                      {CHARACTERS.map((fighter) => <option value={fighter.id} key={fighter.id}>{fighter.name} — {fighter.style}</option>)}
+                    </select>
+                  </label>
+                  <div className="lobby-actions">
+                    <button
+                      className="primary-button"
+                      disabled={room.players.length < 2 || seat === null}
+                      onClick={() => sendRoomAction("room:ready", { ready: !room.players.find((player) => player.seat === seat)?.ready })}
+                    >
+                      {room.players.find((player) => player.seat === seat)?.ready ? "CANCEL READY" : "READY"}
+                    </button>
+                    <button className="secondary-button" onClick={() => goCustomize("lobby")}>CUSTOMIZE LOOK</button>
+                  </div>
+                </>
+              ) : room.status === "countdown" ? (
+                <div className="countdown-message">BOTH FIGHTERS READY — MATCH STARTING</div>
+              ) : room.status === "fight" ? (
+                <button className="primary-button" onClick={() => setPage("game")}>CONTINUE MATCH</button>
+              ) : room.status === "finished" ? (
+                <div className="lobby-actions">
+                  <button className="primary-button" onClick={() => sendRoomAction("room:rematch", { ready: true })}>REQUEST REMATCH</button>
+                  <button className="secondary-button" onClick={() => setPage("game")}>VIEW RESULTS</button>
+                </div>
+              ) : <div className="countdown-message">WAITING FOR OPPONENT RECONNECTION</div>}
+              <button className="text-button" onClick={closeRoom}>EXIT ROOM</button>
+            </div>
+          ) : (
+            <div className="matchmaking-grid">
+              <button className="mode-card" onClick={createRoom} disabled={!connected}>
+                <span className="mode-number">A</span><b>CREATE ROOM</b><small>Get a shareable private code</small>
+              </button>
+              <div className="mode-card join-card">
+                <span className="mode-number">B</span><b>JOIN ROOM</b>
+                <input value={roomCodeInput} maxLength={8} placeholder="PX-72841" onChange={(event) => setRoomCodeInput(event.target.value.toUpperCase())} />
+                <button className="small-button" onClick={joinRoom} disabled={!connected}>JOIN ROOM</button>
+              </div>
+              <button className="mode-card" onClick={quickMatch} disabled={!connected}>
+                <span className="mode-number">C</span><b>QUICK MATCH</b><small>Join an available waiting room</small>
+              </button>
+            </div>
+          )}
+          <button className="back-button" onClick={closeRoom}>← BACK TO MAIN MENU</button>
+        </section>
+      )}
+
+      {page === "customize" && (
+        <section className="content-card customize-screen">
+          <div className="section-label">FIGHTER LAB</div>
+          <h2>BUILD YOUR LOOK</h2>
+          <p className="muted">Cosmetics are visual only and never change combat stats.</p>
+          <div className="customize-grid">
+            <div className="preview-stage"><FighterPortrait characterId={profile.characterId} cosmetics={profile.cosmetics} large /></div>
+            <div className="customize-controls">
+              <label className="field-label">FIGHTER
+                <select value={profile.characterId} onChange={(event) => {
+                  const character = CHARACTERS.find((item) => item.id === event.target.value)!;
+                  patchProfile({ characterId: character.id });
+                  patchCosmetics({ primary: character.color, accent: character.accent });
+                }}>
+                  {CHARACTERS.map((fighter) => <option value={fighter.id} key={fighter.id}>{fighter.name} — {fighter.style}</option>)}
+                </select>
+              </label>
+              <div className="color-grid">
+                <ColorField label="OUTFIT" value={profile.cosmetics.primary} onChange={(primary) => patchCosmetics({ primary })} />
+                <ColorField label="TRIM" value={profile.cosmetics.accent} onChange={(accent) => patchCosmetics({ accent })} />
+                <ColorField label="SKIN" value={profile.cosmetics.skin} onChange={(skin) => patchCosmetics({ skin })} />
+                <ColorField label="HAIR" value={profile.cosmetics.hair} onChange={(hair) => patchCosmetics({ hair })} />
+              </div>
+              <label className="field-label">HAIRSTYLE
+                <select value={profile.cosmetics.hairStyle} onChange={(event) => patchCosmetics({ hairStyle: event.target.value as Cosmetics["hairStyle"] })}>
+                  <option value="spiky">Spiked</option><option value="short">Short</option><option value="long">Long</option>
+                </select>
+              </label>
+              <label className="field-label">HEIGHT PRESET
+                <select value={profile.cosmetics.height} onChange={(event) => patchCosmetics({ height: Number(event.target.value) })}>
+                  <option value={0.9}>Compact</option><option value={1}>Standard</option><option value={1.1}>Tall</option>
+                </select>
+              </label>
+              <label className="check-field"><input type="checkbox" checked={profile.cosmetics.headband} onChange={(event) => patchCosmetics({ headband: event.target.checked })} /> HEADBAND</label>
+              <div className="lobby-actions">
+                <button className="secondary-button" onClick={() => patchProfile({ cosmetics: { ...DEFAULT_COSMETICS } })}>RESET LOOK</button>
+                <button className="secondary-button" onClick={() => patchProfile(loadProfile())}>LOAD SAVED</button>
+                <button className="secondary-button" onClick={() => patchCosmetics({
+                  primary: `#${Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, "0")}`,
+                  accent: `#${Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, "0")}`,
+                  hairStyle: ["short", "spiky", "long"][Math.floor(Math.random() * 3)] as Cosmetics["hairStyle"],
+                })}>RANDOMIZE</button>
+              </div>
+              <button className="primary-button" onClick={() => {
+                if (returnAfterCustomize === "lobby" && room) sendRoomAction("room:character", { characterId: profile.characterId, cosmetics: profile.cosmetics });
+                setPage(returnAfterCustomize);
+              }}>SAVE LOOK</button>
+            </div>
+          </div>
+          <button className="back-button" onClick={() => setPage(returnAfterCustomize)}>← BACK</button>
+        </section>
+      )}
+
+      {page === "settings" && (
+        <section className="content-card settings-screen">
+          <div className="section-label">GAME OPTIONS</div>
+          <h2>SETTINGS</h2>
+          <label className="field-label">GRAPHICS QUALITY
+            <select value={profile.quality} onChange={(event) => patchProfile({ quality: event.target.value as Profile["quality"] })}>
+              <option>LOW</option><option>MEDIUM</option><option>HIGH</option>
+            </select>
+          </label>
+          <label className="field-label">CPU DIFFICULTY
+            <select value={profile.difficulty} onChange={(event) => patchProfile({ difficulty: event.target.value as Profile["difficulty"] })}>
+              <option>EASY</option><option>NORMAL</option><option>HARD</option>
+            </select>
+          </label>
+          <label className="field-label range-label">SOUND VOLUME
+            <input type="range" min="0" max="100" value={profile.volume} onChange={(event) => patchProfile({ volume: Number(event.target.value) })} />
+            <span>{profile.volume}%</span>
+          </label>
+          <p className="muted">Sound controls are saved for later audio support. Keyboard: A/D move · W jump · J/K/L attack · Space block · U/I abilities.</p>
+          <button className="back-button" onClick={() => setPage("menu")}>← BACK TO MAIN MENU</button>
+        </section>
+      )}
+
+      {page === "game" && (
+        <section className="game-screen">
+          <div className="game-toolbar">
+            <div><span className="section-label">{gameMode === "online" ? "ONLINE DUEL" : gameMode === "adventure" ? `ADVENTURE · WORLD ${stage + 1}` : gameMode === "training" ? "TRAINING MODE" : "SOLO VS AI"}</span>
+              <span className="connection-indicator">{gameMode === "online" ? (room?.status === "paused" ? "RECONNECTING" : "● LIVE SERVER") : "● LOCAL"}</span>
+            </div>
+            <div className="toolbar-actions">
+              <button className="icon-button" onClick={fullscreen}>⛶ FULLSCREEN</button>
+              <button className="small-button" onClick={exitGame}>{gameMode === "online" ? "RETURN TO LOBBY" : "EXIT MATCH"}</button>
+            </div>
+          </div>
+          <Suspense fallback={<div className="game-loading">LOADING GAME ENGINE…</div>}>
+            <GameCanvas
+              key={`${gameMode}-${gameKey}`}
+              mode={gameMode}
+              characterId={profile.characterId}
+              cosmetics={profile.cosmetics}
+              stage={stage}
+              socket={gameMode === "online" ? socket : null}
+              initialMatch={gameMode === "online" ? matchState : null}
+              quality={profile.quality}
+              difficulty={profile.difficulty}
+              onResult={reportResult}
+            />
+          </Suspense>
+          {gameMode === "online" && room?.status === "paused" && (
+            <div className="game-overlay"><div className="result-card"><h2>CONNECTION PAUSED</h2><p>Waiting for the other player to reconnect.</p></div></div>
+          )}
+          {gameResult !== undefined && (
+            <div className="game-overlay">
+              <div className="result-card">
+                <span className="section-label">MATCH COMPLETE</span>
+                <h2>{gameResult === null ? "DRAW" : gameResult === (gameMode === "online" ? seat : 0) ? "VICTORY" : "DEFEAT"}</h2>
+                <p>{gameResult === (gameMode === "online" ? seat : 0) ? "+50 XP SAVED" : "Good fight. Try again?"}</p>
+                {gameMode === "online" ? (
+                  <>
+                    <button className="primary-button" onClick={() => sendRoomAction("room:rematch", { ready: true })}>REQUEST REMATCH</button>
+                    <button className="secondary-button" onClick={() => setPage("lobby")}>RETURN TO ROOM</button>
+                  </>
+                ) : (
+                  <>
+                    <button className="primary-button" onClick={restartLocalGame}>{gameMode === "adventure" && gameResult === 0 ? "CONTINUE ADVENTURE" : "REMATCH"}</button>
+                    <button className="secondary-button" onClick={exitGame}>MAIN MENU</button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+      <footer className="site-footer"><span>ORIGINAL CHARACTERS · LOCAL SAVE · PIXEL ART</span><span>© PIXEL CLASH ARENA</span></footer>
+    </main>
+  );
+}
+
+function MenuButton({ title, detail, icon, onClick }: { title: string; detail: string; icon: string; onClick: () => void }) {
+  return <button className="menu-item" onClick={onClick}><span>{icon}</span><b>{title}</b><small>{detail}</small><i>↗</i></button>;
+}
+
+function ColorField({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+  return <label className="color-field"><span>{label}</span><input type="color" value={value} onChange={(event) => onChange(event.target.value)} /></label>;
+}
+
+function FighterPortrait({ characterId, cosmetics, compact = false, large = false }: { characterId: string; cosmetics: Cosmetics; compact?: boolean; large?: boolean }) {
+  const character = CHARACTERS.find((item) => item.id === characterId) ?? CHARACTERS[0];
+  return (
+    <div className={`fighter-portrait ${compact ? "compact" : ""} ${large ? "large" : ""}`}>
+      <div className="portrait-aura" style={{ background: `radial-gradient(ellipse, ${cosmetics.accent}55, transparent 70%)` }} />
+      <div className="portrait-sprite" style={{ transform: `scaleY(${cosmetics.height})` }}>
+        <div className="portrait-shadow" />
+        <div className="portrait-leg leg-left" style={{ background: "#282d40" }} />
+        <div className="portrait-leg leg-right" style={{ background: "#282d40" }} />
+        <div className="portrait-body" style={{ background: cosmetics.primary }}>
+          <div className="portrait-belt" style={{ background: cosmetics.accent }} />
+        </div>
+        <div className="portrait-arm arm-left" style={{ background: cosmetics.primary }} />
+        <div className="portrait-arm arm-right" style={{ background: cosmetics.primary }} />
+        <div className="portrait-face" style={{ background: cosmetics.skin }}>
+          <div className={`portrait-hair ${cosmetics.hairStyle}`} style={{ background: cosmetics.hair }} />
+          {cosmetics.headband && <div className="portrait-headband" style={{ background: cosmetics.accent }} />}
+        </div>
+      </div>
+      {!compact && <div className="portrait-caption"><b>{character.name}</b><span>{character.special}</span></div>}
+    </div>
+  );
+}
+
+export default App;

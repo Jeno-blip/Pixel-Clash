@@ -1,0 +1,120 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { fileURLToPath } from "node:url";
+import { io as connectSocket } from "socket.io-client";
+
+async function unusedPort() {
+  const probe = createServer();
+  await new Promise((resolve, reject) => {
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = probe.address();
+  await new Promise((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()));
+  return port;
+}
+
+async function waitForHealth(url, process) {
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    if (process.exitCode !== null) throw new Error(`Realtime server exited with code ${process.exitCode}`);
+    try {
+      const response = await fetch(`${url}/health`);
+      if (response.ok && (await response.json()).status === "ok") return;
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error("Realtime server did not become healthy");
+}
+
+function connect(url, token) {
+  const socket = connectSocket(url, {
+    auth: { playerToken: token },
+    timeout: 5_000,
+    transports: ["websocket", "polling"],
+    tryAllTransports: true,
+  });
+  return new Promise((resolve, reject) => {
+    socket.once("connect", () => resolve(socket));
+    socket.once("connect_error", reject);
+  });
+}
+
+function request(socket, event, payload) {
+  return new Promise((resolve, reject) => {
+    socket.timeout(5_000).emit(event, payload, (error, result) => {
+      if (error) reject(error);
+      else resolve(result);
+    });
+  });
+}
+
+function waitForMatch(socket, predicate) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      socket.off("match:state", listener);
+      reject(new Error("Timed out waiting for synchronized match state"));
+    }, 8_000);
+    const listener = (state) => {
+      if (!predicate(state)) return;
+      clearTimeout(timer);
+      socket.off("match:state", listener);
+      resolve(state);
+    };
+    socket.on("match:state", listener);
+  });
+}
+
+test("two independent Socket.IO clients create a room and receive the same attack state", { timeout: 25_000 }, async (t) => {
+  const port = await unusedPort();
+  const url = `http://127.0.0.1:${port}`;
+  const server = spawn(process.execPath, [fileURLToPath(new URL("../src/index.js", import.meta.url))], {
+    cwd: process.cwd(),
+    env: { ...process.env, PORT: String(port), ALLOWED_ORIGINS: "http://localhost:5173" },
+    stdio: "ignore",
+  });
+  const sockets = [];
+  t.after(async () => {
+    sockets.forEach((socket) => socket.disconnect());
+    if (server.exitCode === null) {
+      const exited = new Promise((resolve) => server.once("exit", resolve));
+      server.kill();
+      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+    }
+  });
+
+  await waitForHealth(url, server);
+  const first = await connect(url, "integration-player-token-001");
+  sockets.push(first);
+  const second = await connect(url, "integration-player-token-002");
+  sockets.push(second);
+
+  const created = await request(first, "room:create", { token: "integration-player-token-001", characterId: "blaze" });
+  assert.equal(created.ok, true);
+  const joined = await request(second, "room:join", {
+    token: "integration-player-token-002",
+    roomCode: created.roomCode,
+    characterId: "shadow",
+  });
+  assert.equal(joined.ok, true);
+  assert.equal((await request(first, "room:ready", { ready: true })).ok, true);
+
+  const firstFight = waitForMatch(first, (state) => state.status === "fight");
+  const secondFight = waitForMatch(second, (state) => state.status === "fight");
+  assert.equal((await request(second, "room:ready", { ready: true })).ok, true);
+  const [firstInitial, secondInitial] = await Promise.all([firstFight, secondFight]);
+  assert.equal(firstInitial.roundId, secondInitial.roundId);
+
+  const attackState = (state) => state.fighters[0].attack === "lightPunch" && state.fighters[0].attackSerial > 0;
+  const firstAttack = waitForMatch(first, attackState);
+  const secondAttack = waitForMatch(second, attackState);
+  first.emit("room:input", { input: { lightPunch: true } });
+  const [firstSnapshot, secondSnapshot] = await Promise.all([firstAttack, secondAttack]);
+  assert.equal(firstSnapshot.revision, secondSnapshot.revision);
+  assert.equal(firstSnapshot.fighters[0].attack, secondSnapshot.fighters[0].attack);
+  assert.equal(firstSnapshot.fighters[0].attackStartedAt, secondSnapshot.fighters[0].attackStartedAt);
+});
