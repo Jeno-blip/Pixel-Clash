@@ -5,11 +5,16 @@ import {
   WORLD,
   chooseAiInput,
   createMatch,
+  getAttackHitbox,
   getAttackPoint,
   getFighterPose,
+  getHurtbox,
   isNewerMatchSnapshot,
+  getPushbox,
   stepMatch,
 } from "../../../shared/combat.js";
+import { calculateCameraFrame, getOffscreenIndicator, worldToMinimap } from "../../../shared/camera.js";
+import { audioManager } from "../audio/AudioManager.js";
 
 type GameMode = "solo" | "adventure" | "training" | "online";
 type Cosmetics = {
@@ -30,6 +35,8 @@ type SceneOptions = {
   stage?: number;
   quality?: "LOW" | "MEDIUM" | "HIGH";
   difficulty?: "EASY" | "NORMAL" | "HARD";
+  cameraZoom?: "near" | "normal" | "wide";
+  cameraMode?: "follow" | "combat" | "wide";
   initialMatch?: any;
   seat: number;
   onResult?: (winner: number | null) => void;
@@ -47,6 +54,7 @@ export class PixelClashScene extends Phaser.Scene {
   private rightName!: Phaser.GameObjects.Text;
   private timerText!: Phaser.GameObjects.Text;
   private scoreText!: Phaser.GameObjects.Text;
+  private debugText!: Phaser.GameObjects.Text;
   private cameraTarget!: Phaser.GameObjects.Zone;
   private cinematicTint!: Phaser.GameObjects.Rectangle;
   private keys!: Record<string, Phaser.Input.Keyboard.Key>;
@@ -60,6 +68,9 @@ export class PixelClashScene extends Phaser.Scene {
   private nextPingAt = 0;
   private pingMs: number | null = null;
   private localPredictionOffset = 0;
+  private localPredictionOffsetY = 0;
+  private localJumpVelocity = 0;
+  private showColliderDebug = false;
   private previousHealth: number[] = [];
   private effects: Array<{ x: number; y: number; vx: number; vy: number; life: number; color: number; damage?: number }> = [];
   private fighterLabels: Phaser.GameObjects.Text[] = [];
@@ -70,25 +81,49 @@ export class PixelClashScene extends Phaser.Scene {
   private bannerUntil = 0;
   private didReportResult = false;
   private cameraFollowing = false;
+  private cameraFrame: any = null;
+  private lastAudioEventId = 0;
+  private audioRoundId = 0;
   private networkMessage = "";
   private roomStatus = "";
   private readonly onRemoteState = (state: any) => {
-    if (!isNewerMatchSnapshot(this.match, state)) return;
+    const hasAuthoritativeMatch = (this.match?.world?.width ?? 0) > WORLD.width;
+    if (hasAuthoritativeMatch && !isNewerMatchSnapshot(this.match, state)) return;
     const previousLocalIndex = this.localIndex(this.match);
     const incomingLocalIndex = this.localIndex(state);
     const previousLocalX = this.match?.fighters?.[previousLocalIndex]?.x;
+    const previousLocalY = this.match?.fighters?.[previousLocalIndex]?.y;
     const predictedLocalX = Number.isFinite(previousLocalX) ? previousLocalX + this.localPredictionOffset : null;
-    if (Number.isFinite(state?.roundId) && Number.isFinite(this.match?.roundId) && state.roundId > this.match.roundId) {
+    const predictedLocalY = Number.isFinite(previousLocalY) ? previousLocalY + this.localPredictionOffsetY : null;
+    const roundChanged = Number.isFinite(state?.roundId) &&
+      Number.isFinite(this.match?.roundId) && state.roundId !== this.match.roundId;
+    if (roundChanged) {
       this.previousHealth = state.fighters.map((fighter: any) => fighter.health);
       this.didReportResult = false;
+      this.lastAudioEventId = 0;
+      this.audioRoundId = state.roundId;
+      this.localPredictionOffset = 0;
+      this.localPredictionOffsetY = 0;
+      this.localJumpVelocity = 0;
     }
-    if (predictedLocalX !== null && Number.isFinite(state?.fighters?.[incomingLocalIndex]?.x)) {
+    if (!roundChanged && predictedLocalX !== null && Number.isFinite(state?.fighters?.[incomingLocalIndex]?.x)) {
       this.localPredictionOffset = Math.max(-16, Math.min(16, predictedLocalX - state.fighters[incomingLocalIndex].x));
+    }
+    const incomingLocal = state?.fighters?.[incomingLocalIndex];
+    if (!roundChanged && predictedLocalY !== null && Number.isFinite(incomingLocal?.y)) {
+      if (incomingLocal.grounded) {
+        this.localPredictionOffsetY = 0;
+        this.localJumpVelocity = 0;
+      } else {
+        this.localPredictionOffsetY = Math.max(-40, Math.min(40, predictedLocalY - incomingLocal.y));
+        this.localJumpVelocity = incomingLocal.vy ?? 0;
+      }
     }
     this.previousRemote = this.match;
     this.match = state;
     this.configureCamera();
     this.receivedAt = performance.now();
+    this.consumeAudioEvents(state);
     this.observeHealth();
     this.reportResult();
   };
@@ -143,6 +178,14 @@ export class PixelClashScene extends Phaser.Scene {
     this.rightName = this.add.text(918, 22, "", { fontFamily: "monospace", fontSize: "16px", color: "#fff1d2" }).setOrigin(1, 0).setScrollFactor(0).setDepth(6);
     this.timerText = this.add.text(480, 25, "", { fontFamily: "monospace", fontSize: "20px", color: "#ffe18a" }).setOrigin(0.5, 0).setScrollFactor(0).setDepth(6);
     this.scoreText = this.add.text(480, 55, "", { fontFamily: "monospace", fontSize: "9px", color: "#cbd8e4" }).setOrigin(0.5, 0).setScrollFactor(0).setDepth(6);
+    this.debugText = this.add.text(12, 102, "", {
+      fontFamily: "monospace",
+      fontSize: "10px",
+      color: "#a9f5c7",
+      backgroundColor: "#101523",
+      padding: { x: 7, y: 5 },
+      lineSpacing: 2,
+    }).setScrollFactor(0).setDepth(9).setVisible(false);
     this.add.text(42, 76, "ULT", { fontFamily: "monospace", fontSize: "8px", color: "#efe1ff" }).setDepth(6);
     this.add.text(918, 76, "ULT", { fontFamily: "monospace", fontSize: "8px", color: "#efe1ff" }).setOrigin(1, 0).setDepth(6);
     this.cinematicTint = this.add.rectangle(WORLD.width / 2, WORLD.height / 2, WORLD.width, WORLD.height, 0x080916, 0)
@@ -152,6 +195,7 @@ export class PixelClashScene extends Phaser.Scene {
       left: "A", right: "D", jump: "W", crouch: "S", block: "SPACE",
       dash: "SHIFT", lightPunch: "J", heavyPunch: "K", kick: "L",
       special: "U", ultimate: "I", spiritBlast: "O", secondarySpecial: "P", rematch: "R",
+      debugOverlay: "F3", colliderDebug: "F4",
     }) as Record<string, Phaser.Input.Keyboard.Key>;
     this.input.on(Phaser.Input.Events.POINTER_DOWN, this.onSkillPointerDown);
     this.cameraTarget = this.add.zone(0, 0, 1, 1);
@@ -166,6 +210,12 @@ export class PixelClashScene extends Phaser.Scene {
   update(_time: number, deltaMs: number) {
     const dt = Math.min(deltaMs / 1000, 0.05);
     this.elapsed += dt;
+    if (Phaser.Input.Keyboard.JustDown(this.keys.debugOverlay)) {
+      this.debugText.setVisible(!this.debugText.visible);
+    }
+    if (Phaser.Input.Keyboard.JustDown(this.keys.colliderDebug)) {
+      this.showColliderDebug = !this.showColliderDebug;
+    }
     const input = this.readInput();
     if (this.options.mode === "online") {
       this.predictLocalMovement(input, dt);
@@ -182,6 +232,7 @@ export class PixelClashScene extends Phaser.Scene {
             ? {}
             : chooseAiInput(this.match.fighters[1], this.match.fighters[0], this.options.difficulty ?? "NORMAL");
           stepMatch(this.match, input, ai, FIXED_STEP);
+          this.consumeAudioEvents(this.match);
           this.observeHealth();
           this.reportResult();
         }
@@ -200,8 +251,13 @@ export class PixelClashScene extends Phaser.Scene {
   private setupMatch() {
     if (this.options.mode === "online" && this.options.initialMatch) {
       this.match = this.options.initialMatch;
+      this.localPredictionOffset = 0;
+      this.localPredictionOffsetY = 0;
+      this.localJumpVelocity = 0;
       this.previousRemote = this.match;
       this.previousHealth = this.match.fighters.map((fighter: any) => fighter.health);
+      this.lastAudioEventId = this.match.audioEventSequence ?? 0;
+      this.audioRoundId = this.match.roundId ?? 0;
       this.didReportResult = false;
       return;
     }
@@ -218,6 +274,8 @@ export class PixelClashScene extends Phaser.Scene {
     local.accent = this.options.cosmetics.accent;
     this.previousRemote = this.match;
     this.previousHealth = this.match.fighters.map((fighter: any) => fighter.health);
+    this.lastAudioEventId = this.match.audioEventSequence ?? 0;
+    this.audioRoundId = this.match.roundId ?? 0;
     this.didReportResult = false;
     this.banner.setText(this.options.mode === "training" ? "TRAINING" : "ROUND 1 - FIGHT!");
     this.banner.setVisible(true);
@@ -230,29 +288,116 @@ export class PixelClashScene extends Phaser.Scene {
   }
 
   private configureCamera() {
-    if (!this.match?.world || !this.cameraTarget) return;
+    const camera = this.cameras?.main;
+    if (!this.match?.world || !this.cameraTarget || !camera) return;
     const { width, height } = this.match.world;
-    this.cameras.main.setBounds(0, 0, width, height);
+    camera.setBounds(0, 0, width, height);
     const shouldFollow = this.options.mode === "online" && (width > WORLD.width || height > WORLD.height);
     if (shouldFollow && !this.cameraFollowing) {
-      this.cameras.main.startFollow(this.cameraTarget, true, 0.12, 0.12);
+      camera.startFollow(this.cameraTarget, true, 0.12, 0.12);
       this.cameraFollowing = true;
     } else if (!shouldFollow && this.cameraFollowing) {
-      this.cameras.main.stopFollow();
+      camera.stopFollow();
       this.cameraFollowing = false;
-      this.cameras.main.setScroll(0, 0);
+      camera.setScroll(0, 0);
     }
     this.updateCameraTarget();
   }
 
   private updateCameraTarget() {
-    if (!this.match?.fighters || !this.cameraTarget || !this.cameraFollowing) return;
-    const fighter = this.match.fighters[this.localIndex(this.match)];
-    if (!fighter) return;
-    this.cameraTarget.setPosition(
-      fighter.x + fighter.width / 2,
-      (this.match.world?.ground ?? WORLD.ground) - 180,
+    if (!this.match?.fighters || !this.cameraTarget || !this.cameraFollowing || !this.cameras?.main) return;
+    this.cameraFrame = calculateCameraFrame(
+      this.match,
+      this.options.seat,
+      { width: 960, height: 540 },
+      { zoom: this.options.cameraZoom ?? "normal", mode: this.options.cameraMode ?? "combat" },
     );
+    if (!this.cameraFrame) return;
+    this.cameraTarget.setPosition(this.cameraFrame.x, this.cameraFrame.y);
+  }
+
+  private consumeAudioEvents(match: any) {
+    const events = (match?.audioEvents ?? [])
+      .filter((event: any) => Number.isInteger(event.id) && event.id > this.lastAudioEventId)
+      .sort((first: any, second: any) => first.id - second.id);
+    for (const event of events) {
+      this.playAudioEvent(event, match);
+      this.lastAudioEventId = event.id;
+    }
+    if (Number.isFinite(match?.audioEventSequence)) {
+      this.lastAudioEventId = Math.max(this.lastAudioEventId, match.audioEventSequence);
+    }
+  }
+
+  private playAudioEvent(event: any, match: any) {
+    const fighter = match.fighters?.find((entry: any) => entry.seat === event.seat);
+    const listener = match.fighters?.[this.localIndex(match)];
+    const position = Number.isFinite(event.x) && Number.isFinite(event.y) ? { x: event.x, y: event.y } : undefined;
+    const options = position && listener
+      ? {
+          position,
+          listener: { x: listener.x + listener.width / 2, y: listener.y + listener.height / 2 },
+          maxDistance: Math.min(1_800, (match.world?.width ?? WORLD.width) * 0.45),
+        }
+      : {};
+    if (event.type === "attack") {
+      const sounds: Record<string, string> = {
+        lightPunch: "punch-light",
+        fastPunch: "punch-light",
+        heavyPunch: "punch-heavy",
+        hook: "punch-heavy",
+        uppercut: "punch-heavy",
+        kick: "kick-light",
+        jumpAttack: "kick-light",
+        heavyKick: "kick-heavy",
+        sweep: "kick-heavy",
+        dashAttack: "punch-heavy",
+        dragonStrike: "dragon-strike",
+        lightningKick: "lightning-kick",
+        shadowRush: "shadow-rush",
+        skyBreaker: "sky-breaker",
+        spiritBlast: "spirit-charge",
+        ultimate: "ultimate",
+      };
+      const characterSound = event.attack === "special"
+        ? fighter?.characterId === "shadow" ? "shadow-rush"
+          : fighter?.characterId === "titan" ? "sky-breaker"
+            : "dragon-strike"
+        : event.attack === "secondarySpecial"
+          ? fighter?.characterId === "shadow" ? "shadow-rush"
+            : fighter?.characterId === "titan" ? "sky-breaker"
+              : "lightning-kick"
+          : undefined;
+      const sound = characterSound ?? sounds[event.attack];
+      if (sound) audioManager.playSfx(sound, options);
+      return;
+    }
+    if (event.type === "hit" && event.attack !== "spiritBlast") {
+      audioManager.playSfx("impact", options);
+    } else if (event.type === "block") {
+      audioManager.playSfx("blocked-hit", options);
+    } else if (event.type === "projectile-launch") {
+      audioManager.playSfx("spirit-launch", options);
+    } else if (event.type === "projectile-impact") {
+      audioManager.playSfx("spirit-impact", options);
+    } else if (event.type === "jump") {
+      audioManager.playSfx("jump", options);
+    } else if (event.type === "land") {
+      audioManager.playSfx("land", options);
+    } else if (event.type === "dash") {
+      audioManager.playSfx("dash", options);
+    } else if (event.type === "footstep") {
+      audioManager.playSfx("footstep", {
+        ...options,
+        volume: 0.38,
+        throttleKey: `footstep-${event.seat}`,
+        minimumInterval: 0.24,
+      });
+    } else if (event.type === "knockout") {
+      audioManager.playSfx("knockout", options);
+    } else if (event.type === "match-end") {
+      audioManager.playUi("confirm");
+    }
   }
 
   private readInput() {
@@ -324,6 +469,15 @@ export class PixelClashScene extends Phaser.Scene {
       -16,
       Math.min(16, this.localPredictionOffset * Math.exp(-4 * dt)),
     );
+    if (input.jump && fighter.grounded && this.localJumpVelocity === 0) this.localJumpVelocity = -480;
+    if (this.localJumpVelocity !== 0) {
+      this.localPredictionOffsetY += this.localJumpVelocity * dt;
+      this.localJumpVelocity += 1200 * dt;
+      if (this.localPredictionOffsetY >= 0 && this.localJumpVelocity > 0) {
+        this.localPredictionOffsetY = 0;
+        this.localJumpVelocity = 0;
+      }
+    }
   }
 
   private measureNetwork() {
@@ -343,12 +497,13 @@ export class PixelClashScene extends Phaser.Scene {
       const before = this.previousHealth[index];
       if (before !== undefined && fighter.health < before) {
         const damage = before - fighter.health;
-        const attacker = fighters[1 - index];
-        const hit = attacker.lastHit?.point;
-        const color = attacker.lastHit?.attack === "kick" || attacker.lastHit?.attack === "heavyKick" ||
-          attacker.lastHit?.attack === "sweep" || attacker.lastHit?.attack === "jumpAttack"
+        const hit = fighter.lastDamage?.point;
+        const attack = fighter.lastDamage?.attack;
+        const attacker = fighters.find((entry: any) => entry.seat === fighter.lastDamage?.attackerSeat);
+        const color = attack === "kick" || attack === "heavyKick" ||
+          attack === "sweep" || attack === "jumpAttack"
           ? 0xffcb71
-          : attacker.characterId === "blaze" && attacker.lastHit?.attack === "special" ? 0xff8346 : 0x9feaff;
+          : attacker?.characterId === "blaze" && attack === "special" ? 0xff8346 : 0x9feaff;
         this.burst(hit?.x ?? fighter.x + fighter.width / 2, hit?.y ?? fighter.y + fighter.height / 2, color, 12, damage);
         this.cameras.main.shake(95, 0.003 + Math.min(damage, 30) * 0.00015);
       }
@@ -383,14 +538,18 @@ export class PixelClashScene extends Phaser.Scene {
     this.graphics.clear();
     const palette = this.drawBackground();
     const state = this.renderState();
+    this.updateDebugOverlay(state);
     if (state?.fighters) {
-      this.drawObstacles(state.obstacles ?? []);
+      this.drawPlatforms(state.platforms ?? []);
       state.fighters.forEach((fighter: any, index: number) => this.drawFighter(fighter, index));
       this.drawProjectiles(state.projectiles ?? []);
+      if (this.showColliderDebug) this.drawCollisionDebug(state);
       this.drawHud(state);
       const ultimate = state.fighters.some((fighter: any) => fighter.cinematicTimer > 0);
       this.cinematicTint.setAlpha(ultimate ? 0.28 : 0);
-      this.cameras.main.setZoom(ultimate ? 1.035 : 1);
+      const targetZoom = (this.cameraFrame?.zoom ?? 1) * (ultimate ? 1.035 : 1);
+      const zoomBlend = Math.min(1, dt * 5);
+      this.cameras.main.setZoom(this.cameras.main.zoom + (targetZoom - this.cameras.main.zoom) * zoomBlend);
       for (const effect of this.effects) this.drawEffect(effect);
       if (state.status === "finished") {
         const winner = state.winner === null
@@ -407,7 +566,7 @@ export class PixelClashScene extends Phaser.Scene {
     const ping = this.options.mode === "online" && this.pingMs !== null ? `  RTT ${this.pingMs}ms` : "";
     const local = this.match?.fighters?.[this.localIndex(this.match)];
     const energy = local ? ` | ENERGY ${Math.floor(local.energy)}/100 · O BLAST ${Math.ceil(local.spiritBlastCooldown)}s · P SKILL ${Math.ceil(local.secondarySpecialCooldown)}s` : "";
-    this.statusText.setText(message || `${palette} | A/D MOVE W JUMP J/K/L ATTACK U SPECIAL I ULT O BLAST P SKILL${energy}${ping}`);
+    this.statusText.setText(message || `${palette} | A/D MOVE W JUMP J/K/L ATTACK U SPECIAL I ULT O BLAST P SKILL · F3 DEBUG F4 COLLIDERS${energy}${ping}`);
     if (!message) this.statusText.setColor("#b9c9d8");
     else this.statusText.setColor("#ffcc83");
     if (this.elapsed > this.bannerUntil && this.match?.status === "fight") this.banner.setVisible(false);
@@ -426,30 +585,30 @@ export class PixelClashScene extends Phaser.Scene {
       fighters: this.match.fighters.map((fighter: any, index: number) => {
         const old = this.previousRemote?.fighters?.[index] ?? fighter;
         const x = old.x + (fighter.x - old.x) * alpha;
-        let predictedX = x;
-        if (index === localIndex) {
-          const opponent = this.match.fighters
-            .filter((entry: any) => entry.team !== fighter.team)
-            .sort((a: any, b: any) => Math.abs(a.x - x) - Math.abs(b.x - x))[0];
-          const opponentIndex = opponent ? this.match.fighters.indexOf(opponent) : -1;
-          const oldOpponent = opponentIndex >= 0 ? this.previousRemote?.fighters?.[opponentIndex] ?? opponent : null;
-          const opponentX = opponent && oldOpponent ? oldOpponent.x + (opponent.x - oldOpponent.x) * alpha : null;
-          if (opponent && opponentX !== null) {
-          const playerIsLeft = x + fighter.width / 2 <= opponentX + opponent.width / 2;
-          const minX = playerIsLeft ? 0 : opponentX + opponent.width - 8;
-          const maxX = playerIsLeft ? opponentX - fighter.width + 8 : worldWidth - fighter.width;
-          predictedX = minX <= maxX
-            ? Math.max(minX, Math.min(maxX, x + this.localPredictionOffset))
-            : x;
-          }
-        }
+        const predictedX = index === localIndex
+          ? Math.max(0, Math.min(worldWidth - fighter.width, x + this.localPredictionOffset))
+          : x;
         return {
           ...fighter,
           x: predictedX,
-          y: old.y + (fighter.y - old.y) * alpha,
+          y: old.y + (fighter.y - old.y) * alpha + (index === localIndex ? this.localPredictionOffsetY : 0),
         };
       }),
     };
+  }
+
+  private updateDebugOverlay(match: any) {
+    if (!this.debugText.visible || !match?.fighters?.length) return;
+    const local = match.fighters[this.localIndex(match)];
+    const camera = this.cameras.main;
+    const fps = this.game.loop.actualFps;
+    const platform = local.currentPlatformId ?? (local.grounded ? "ground" : "air");
+    const alivePlayers = match.fighters.filter((fighter: any) => fighter.health > 0).length;
+    this.debugText.setText([
+      `FPS ${Number.isFinite(fps) ? fps.toFixed(0) : "--"}  RTT ${this.pingMs ?? "--"}ms  PLAYERS ${alivePlayers}/${match.fighters.length}`,
+      `P${local.seat} X${local.x.toFixed(1)} Y${local.y.toFixed(1)} VX${local.vx.toFixed(1)} VY${local.vy.toFixed(1)}`,
+      `STATE ${platform}  ATTACK ${local.attack ?? "none"}  CAMERA ${camera.scrollX.toFixed(0)},${camera.scrollY.toFixed(0)} Z${camera.zoom.toFixed(2)}`,
+    ].join("\n"));
   }
 
   private drawBackground() {
@@ -507,24 +666,39 @@ export class PixelClashScene extends Phaser.Scene {
     return colors.label;
   }
 
-  private drawObstacles(obstacles: any[]) {
+  private drawPlatforms(platforms: any[]) {
     const g = this.graphics;
-    for (const obstacle of obstacles) {
-      if (obstacle.health <= 0) continue;
-      const color = obstacle.kind === "ice" ? 0x92e9ff
-        : obstacle.kind === "stone" ? 0xb9a68d
-          : obstacle.kind === "crystal" ? 0xff784d
-            : obstacle.kind === "shadow" ? 0x997de7
-              : 0x48d7e8;
-      g.fillStyle(0x111623, 0.9).fillRoundedRect(obstacle.x, obstacle.y, obstacle.width, obstacle.height, 5);
-      g.fillStyle(color, 0.8).fillRoundedRect(obstacle.x + 4, obstacle.y + 4, obstacle.width - 8, obstacle.height - 4, 4);
-      g.fillStyle(0x101523, 0.8).fillRect(obstacle.x + 2, obstacle.y - 7, obstacle.width - 4, 4);
-      g.fillStyle(0xff6a69, 0.95).fillRect(
-        obstacle.x + 2,
-        obstacle.y - 7,
-        (obstacle.width - 4) * obstacle.health / obstacle.maxHealth,
-        4,
-      );
+    const colors: Record<string, number> = {
+      "neon-city": 0x48d7e8,
+      "ancient-temple": 0xb6d687,
+      "volcanic-battleground": 0xffa23e,
+      "frozen-kingdom": 0x92e9ff,
+      "shadow-fortress": 0x997de7,
+    };
+    const color = colors[this.match?.mapId] ?? 0x48d7e8;
+    for (const platform of platforms) {
+      g.fillStyle(0x111623, 0.94).fillRoundedRect(platform.x, platform.y, platform.width, platform.height, 4);
+      g.fillStyle(color, 0.78).fillRoundedRect(platform.x + 2, platform.y + 2, platform.width - 4, platform.height - 2, 3);
+      g.fillStyle(0xffffff, 0.45).fillRect(platform.x + 4, platform.y + 2, platform.width - 8, 2);
+    }
+  }
+
+  private drawCollisionDebug(match: any) {
+    const g = this.graphics;
+    g.lineStyle(1, 0x66ff9a, 0.9);
+    for (const fighter of match.fighters) {
+      if (fighter.health <= 0) continue;
+      const pushbox = getPushbox(fighter);
+      const hurtbox = getHurtbox(fighter);
+      g.strokeRect(pushbox.x, pushbox.y, pushbox.width, pushbox.height);
+      g.lineStyle(1, 0xffd66b, 0.9).strokeRect(hurtbox.x, hurtbox.y, hurtbox.width, hurtbox.height);
+      const attackbox = getAttackHitbox(fighter);
+      if (attackbox) g.lineStyle(1, 0xff6767, 0.95).strokeRect(attackbox.x, attackbox.y, attackbox.width, attackbox.height);
+      g.lineStyle(1, 0x66ff9a, 0.9);
+    }
+    g.lineStyle(1, 0x93dfff, 0.9);
+    for (const platform of match.platforms ?? []) {
+      g.strokeRect(platform.x, platform.y, platform.width, platform.height);
     }
   }
 
@@ -569,7 +743,7 @@ export class PixelClashScene extends Phaser.Scene {
       g.fillStyle(0xf4d089, 0.8).fillRect(footX + (facing > 0 ? 8 : 1), py(point.y) - 2, 3, 2 * scale);
     };
 
-    g.fillStyle(0x080d16, 0.5).fillEllipse(x + 22, (this.match?.world?.ground ?? WORLD.ground) + 2, 54, 9);
+    g.fillStyle(0x080d16, 0.5).fillEllipse(x + 22, fighter.y + fighter.height + 2, 54, 9);
     segment(pose.hipBack, pose.kneeBack, color, 9 * scale);
     segment(pose.kneeBack, pose.ankleBack, accent, 7 * scale);
     segment(pose.hipFront, pose.kneeFront, color, 10 * scale);
@@ -686,21 +860,75 @@ export class PixelClashScene extends Phaser.Scene {
     this.scoreText.setText(`TEAM RED ${match.teamScores?.red ?? 0}  ·  ${Math.max(1, Math.ceil(match.fighters.length / 2))}V${Math.max(1, Math.ceil(match.fighters.length / 2))}  ·  TEAM BLUE ${match.teamScores?.blue ?? 0}`);
     const combo = Math.max(...match.fighters.map((fighter: any) => fighter.comboHits));
     this.comboText.setText(combo >= 2 ? `${combo} HIT COMBO!` : "");
-    if (match.fighters.length > 2 && match.world) {
+    if (this.options.mode === "online" && match.world) {
       const x = 746;
       const y = 476;
       const width = 172;
       const height = 46;
+      const mapRect = { x: x + 6, y: y + 5, width: width - 12, height: height - 10 };
       g.fillStyle(0x0c1220, 0.88).fillRoundedRect(x, y, width, height, 5);
       g.lineStyle(1, 0x9db4ca, 0.5).strokeRoundedRect(x, y, width, height, 5);
-      for (const fighter of match.fighters) {
-        const dotX = x + 7 + fighter.x / match.world.width * (width - 14);
-        const dotY = y + 6 + (fighter.y / match.world.height) * (height - 12);
-        g.fillStyle(fighter.team === "red" ? 0xff706d : 0x68c9f0, fighter.health > 0 ? 1 : 0.35)
-          .fillCircle(dotX, dotY, fighter.seat === this.options.seat ? 4 : 2.5);
+      for (const platform of match.platforms ?? []) {
+        const point = worldToMinimap({ x: platform.x, y: platform.y }, match.world, mapRect);
+        const platformWidth = Math.max(2, platform.width / match.world.width * mapRect.width);
+        g.fillStyle(0xc3e7ff, 0.85).fillRect(point.x, point.y, platformWidth, 2);
       }
+      if (this.cameraFrame) {
+        const left = Math.max(0, this.cameraFrame.worldView.x);
+        const top = Math.max(0, this.cameraFrame.worldView.y);
+        const right = Math.min(match.world.width, this.cameraFrame.worldView.x + this.cameraFrame.worldView.width);
+        const bottom = Math.min(match.world.height, this.cameraFrame.worldView.y + this.cameraFrame.worldView.height);
+        const viewTopLeft = worldToMinimap({ x: left, y: top }, match.world, mapRect);
+        const viewBottomRight = worldToMinimap({ x: right, y: bottom }, match.world, mapRect);
+        g.lineStyle(1, 0xffe38a, 0.9).strokeRect(
+          viewTopLeft.x,
+          viewTopLeft.y,
+          Math.max(2, viewBottomRight.x - viewTopLeft.x),
+          Math.max(2, viewBottomRight.y - viewTopLeft.y),
+        );
+      }
+      for (const fighter of match.fighters) {
+        const dot = worldToMinimap(
+          { x: fighter.x + fighter.width / 2, y: fighter.y + fighter.height / 2 },
+          match.world,
+          mapRect,
+        );
+        g.fillStyle(fighter.team === "red" ? 0xff706d : 0x68c9f0, fighter.health > 0 ? 1 : 0.35)
+          .fillCircle(dot.x, dot.y, fighter.seat === this.options.seat ? 4 : 2.5);
+      }
+      this.drawOffscreenIndicators(g, match);
     }
     this.drawSkillBar(g, local);
+  }
+
+  private drawOffscreenIndicators(graphics: Phaser.GameObjects.Graphics, match: any) {
+    if (!this.cameraFrame) return;
+    for (const fighter of match.fighters) {
+      if (fighter.health <= 0 || fighter.seat === this.options.seat) continue;
+      const indicator = getOffscreenIndicator(
+        { x: fighter.x + fighter.width / 2, y: fighter.y + fighter.height / 2 },
+        this.cameraFrame.worldView,
+        { width: 960, height: 540 },
+      );
+      if (!indicator) continue;
+      const color = fighter.team === "red" ? 0xff7878 : 0x6fd9ff;
+      const directionX = Math.cos(indicator.angle);
+      const directionY = Math.sin(indicator.angle);
+      const perpendicularX = -directionY;
+      const perpendicularY = directionX;
+      const tipX = indicator.x + directionX * 8;
+      const tipY = indicator.y + directionY * 8;
+      const baseX = indicator.x - directionX * 5;
+      const baseY = indicator.y - directionY * 5;
+      graphics.fillStyle(color, 0.96).fillTriangle(
+        tipX,
+        tipY,
+        baseX + perpendicularX * 6,
+        baseY + perpendicularY * 6,
+        baseX - perpendicularX * 6,
+        baseY - perpendicularY * 6,
+      );
+    }
   }
 
   private drawSkillBar(graphics: Phaser.GameObjects.Graphics, fighter: any) {

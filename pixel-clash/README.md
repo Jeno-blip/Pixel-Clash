@@ -11,8 +11,14 @@ The browser build includes Adventure, Solo VS AI, Training, and online team
 arenas configurable from 1v1 through 6v6. Rooms support nicknames, team
 selection, host-managed maps and match rules, optional passwords, private
 invites, quick match, reconnection grace, and team rematches. Online combat,
-energy, scoring, respawns, and breakable arena barriers are server-simulated;
+energy, scoring, respawns, and one-way arena platforms are server-simulated;
 the client renders large arenas with a player-follow camera and minimap.
+Online camera framing adapts to team size, with Near/Normal/Wide zoom,
+Follow/Combat/Wide focus, off-screen teammate/enemy indicators, and a minimap
+that marks platforms and the current camera view. Jump over opponents with
+`W` plus `A`/`D`; press `S+W` while standing on a platform to drop through it.
+Developers can toggle the diagnostics panel with `F3` and collision boxes
+with `F4`.
 
 Combat combos work in Solo, Adventure, Training, and online matches: press
 `J, J, K` for Dragon Strike, `K, K, U` for Lightning Kick, `Shift+J+K` for
@@ -21,9 +27,15 @@ the ultimate; `S+J+U` performs Sky Breaker. Spirit Blast costs 40 energy, has
 a six-second cooldown, and is simulated by the authoritative match rules.
 The on-screen skill bar and touch controls provide one-tap abilities.
 Online movement has a small visual prediction offset; health, hits, and
-projectiles remain server-authoritative. The fight HUD reports measured RTT.
+projectiles remain server-authoritative with a fixed 60 Hz simulation. The
+fight HUD reports measured RTT.
 In the browser game, `U` activates the character special, `P` the secondary
 skill, `O` Spirit Blast, and `I` the ultimate.
+The browser game synthesizes original lobby/battle music and combat sounds
+with Web Audio; synchronized match events trigger hit, block, projectile,
+movement, and knockout effects. Audio and camera preferences are saved in
+the browser's local profile. Audio starts after the first user interaction;
+all volume levels and mute controls are available under Settings.
 
 ## Run the browser game
 

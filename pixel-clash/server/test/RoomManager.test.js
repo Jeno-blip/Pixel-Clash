@@ -169,6 +169,14 @@ test("countdown starts only after both players are ready; inputs are validated",
   assert.equal(manager.setInput(first, { health: 0, damage: 999 }).ok, false);
   assert.equal(manager.setInput(first, { left: true, lightPunch: true }).ok, true);
   assert.equal(manager.setInput(first, { spiritBlast: true, shadowRush: true, skyBreaker: true }).ok, true);
+  const completeClientInput = {
+    left: false, right: true, jump: false, crouch: false, block: false, dash: false,
+    lightPunch: false, heavyPunch: false, kick: false, heavyKick: false, sweep: false,
+    jumpAttack: false, dashAttack: false, special: false, secondarySpecial: true,
+    ultimate: false, spiritBlast: false, shadowRush: false, skyBreaker: false,
+  };
+  assert.equal(manager.setInput(first, completeClientInput).ok, true);
+  assert.equal(manager.rooms.get("PX-12345").players[0].pendingActions.has("secondarySpecial"), true);
 });
 
 test("brief attack input pulses survive until the next authoritative tick", () => {

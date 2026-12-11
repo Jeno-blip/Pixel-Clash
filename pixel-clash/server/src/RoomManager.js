@@ -6,14 +6,17 @@ const CHARACTER_IDS = new Set(["blaze", "shadow", "titan"]);
 const MATCH_FORMATS = new Set([1, 2, 3, 4, 5, 6]);
 const MAP_IDS = new Set(["neon-city", "ancient-temple", "volcanic-battleground", "frozen-kingdom", "shadow-fortress"]);
 const MATCH_MODES = new Set(["elimination", "team-deathmatch"]);
+const SIMULATION_STEP = 1 / 60;
+const MAX_SIMULATION_STEPS_PER_TICK = 6;
 const INPUT_FIELDS = new Set([
   "left", "right", "jump", "crouch", "block", "dash", "lightPunch", "heavyPunch",
-  "kick", "heavyKick", "sweep", "jumpAttack", "dashAttack", "special", "ultimate",
-  "spiritBlast", "shadowRush", "skyBreaker",
+  "kick", "heavyKick", "sweep", "jumpAttack", "dashAttack", "special", "secondarySpecial",
+  "ultimate", "spiritBlast", "shadowRush", "skyBreaker",
 ]);
 const EDGE_INPUTS = new Set([
   "jump", "dash", "lightPunch", "heavyPunch", "kick", "heavyKick", "sweep",
-  "jumpAttack", "dashAttack", "special", "ultimate", "spiritBlast", "shadowRush", "skyBreaker",
+  "jumpAttack", "dashAttack", "special", "secondarySpecial", "ultimate", "spiritBlast",
+  "shadowRush", "skyBreaker",
 ]);
 
 function validToken(token) {
@@ -143,6 +146,7 @@ export class RoomManager {
       pausedFrom: null,
       lastTickAt: now,
       lastBroadcastAt: now,
+      simulationAccumulator: 0,
       match: null,
       rematchVotes: new Set(),
     };
@@ -409,6 +413,7 @@ export class RoomManager {
           respawnDelay: room.settings.respawnDelay,
         });
         room.match.roundId = ++room.matchRound;
+        room.simulationAccumulator = 0;
         room.match.fighters.forEach((fighter, index) => {
           const cosmetics = room.players[index].cosmetics;
           fighter.cosmetics = cosmetics;
@@ -419,15 +424,24 @@ export class RoomManager {
         this.broadcastRoom(room);
         this.io.to(room.code).emit("match:state", room.match);
       } else if (room.status === "fight") {
-        const dt = Math.min(0.05, Math.max(0, (now - room.lastTickAt) / 1000));
+        const dt = Math.min(0.1, Math.max(0, (now - room.lastTickAt) / 1000));
         room.lastTickAt = now;
-        const tickInputs = room.players.map((player) => {
-          const input = { ...player.input };
-          for (const action of player.pendingActions) input[action] = true;
-          return input;
-        });
-        stepMatch(room.match, tickInputs, {}, dt);
-        room.players.forEach((player) => player.pendingActions.clear());
+        room.simulationAccumulator += dt;
+        let simulationSteps = 0;
+        while (room.simulationAccumulator >= SIMULATION_STEP &&
+               simulationSteps < MAX_SIMULATION_STEPS_PER_TICK &&
+               room.match.status === "fight") {
+          const tickInputs = room.players.map((player) => {
+            const input = { ...player.input };
+            for (const action of player.pendingActions) input[action] = true;
+            return input;
+          });
+          stepMatch(room.match, tickInputs, {}, SIMULATION_STEP);
+          room.players.forEach((player) => player.pendingActions.clear());
+          room.simulationAccumulator -= SIMULATION_STEP;
+          simulationSteps += 1;
+        }
+        if (room.match.status !== "fight") room.simulationAccumulator = 0;
         if (now - room.lastBroadcastAt >= 33) {
           room.lastBroadcastAt = now;
           this.io.to(room.code).emit("match:state", room.match);

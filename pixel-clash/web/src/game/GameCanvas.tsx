@@ -16,10 +16,12 @@ type Cosmetics = {
 type GameProfile = {
   quality: "LOW" | "MEDIUM" | "HIGH";
   difficulty: "EASY" | "NORMAL" | "HARD";
+  cameraZoom: "near" | "normal" | "wide";
+  cameraMode: "follow" | "combat" | "wide";
 };
 
 export default function GameCanvas({
-  mode, characterId, cosmetics, stage, socket, initialMatch, seat, quality, difficulty, onResult,
+  mode, characterId, cosmetics, stage, socket, initialMatch, seat, quality, difficulty, cameraZoom, cameraMode, onResult,
 }: {
   mode: GameMode;
   characterId: string;
@@ -30,6 +32,8 @@ export default function GameCanvas({
   seat: number | null;
   quality: GameProfile["quality"];
   difficulty: GameProfile["difficulty"];
+  cameraZoom: GameProfile["cameraZoom"];
+  cameraMode: GameProfile["cameraMode"];
   onResult: (winner: number | null) => void;
 }) {
   const parent = useRef<HTMLDivElement>(null);
@@ -41,7 +45,7 @@ export default function GameCanvas({
     if (!parent.current) return;
     const scene = new PixelClashScene({
       mode, characterId, cosmetics, stage, socket, initialMatch, seat: seat ?? 0, quality, difficulty,
-      onResult: (winner) => callbackRef.current(winner),
+      cameraZoom, cameraMode, onResult: (winner) => callbackRef.current(winner),
     });
     sceneRef.current = scene;
     const game = new Phaser.Game({
@@ -60,7 +64,7 @@ export default function GameCanvas({
       sceneRef.current = null;
       game.destroy(true);
     };
-  }, [mode, characterId, JSON.stringify(cosmetics), stage, socket, seat, quality, difficulty]);
+  }, [mode, characterId, JSON.stringify(cosmetics), stage, socket, seat, quality, difficulty, cameraZoom, cameraMode]);
 
   const touch = (key: string, value: boolean) => sceneRef.current?.setTouchInput(key, value);
   const touchButton = (label: string, key: string, action = key) => (

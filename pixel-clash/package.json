@@ -17,6 +17,6 @@
     "dev:server": "npm --workspace server run dev",
     "build": "npm --workspace web run build",
     "start": "npm --workspace server start",
-    "test": "node --test server/test/RoomManager.test.js server/test/combat.test.js server/test/combat-animations.test.js server/test/integration.test.js"
+    "test": "node --test server/test/RoomManager.test.js server/test/combat.test.js server/test/combat-animations.test.js server/test/integration.test.js server/test/camera.test.js server/test/audio.test.js"
   }
 }

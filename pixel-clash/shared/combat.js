@@ -65,6 +65,21 @@ function setEnergy(fighter, value) {
   fighter.ultimateEnergy = fighter.energy;
 }
 
+function recordAudioEvent(match, type, seat, x, y, details = {}) {
+  const id = (match.audioEventSequence ?? 0) + 1;
+  match.audioEventSequence = id;
+  match.audioEvents ??= [];
+  match.audioEvents.push({
+    id,
+    type,
+    seat,
+    x: Math.round(x),
+    y: Math.round(y),
+    ...details,
+  });
+  if (match.audioEvents.length > 64) match.audioEvents.shift();
+}
+
 export function createFighter(seat, characterId = "blaze", x = 0, options = {}) {
   const character = CHARACTERS.find((item) => item.id === characterId) ?? CHARACTERS[0];
   const world = options.world ?? WORLD;
@@ -96,6 +111,8 @@ export function createFighter(seat, characterId = "blaze", x = 0, options = {}) 
     blocking: false,
     crouching: false,
     grounded: true,
+    currentPlatformId: null,
+    dropThroughPlatformId: null,
     attack: null,
     attackElapsed: 0,
     attackCooldown: 0,
@@ -125,26 +142,25 @@ export function createFighter(seat, characterId = "blaze", x = 0, options = {}) 
   };
 }
 
-function makeArenaObstacles(world, mapId) {
-  const obstacleStyles = {
-    "neon-city": { kind: "neon", health: 80 },
-    "ancient-temple": { kind: "stone", health: 150 },
-    "volcanic-battleground": { kind: "crystal", health: 100 },
-    "frozen-kingdom": { kind: "ice", health: 70 },
-    "shadow-fortress": { kind: "shadow", health: 120 },
-  };
-  const style = obstacleStyles[mapId] ?? obstacleStyles["neon-city"];
-  const center = Math.floor(world.width / 2);
-  return [-180, 140].map((offset, index) => ({
-    id: `${mapId}-${index}`,
-    x: center + offset,
-    y: world.ground - 108,
-    width: 40,
-    height: 108,
-    health: style.health,
-    maxHealth: style.health,
-    kind: style.kind,
-  }));
+function makeArenaPlatforms(world) {
+  const smallWidth = Math.min(220, Math.max(120, Math.round(world.width * 0.12)));
+  const wideWidth = Math.round(world.width * 0.34);
+  const platform = (id, x, height, width) => ({
+    id,
+    x: Math.round(x),
+    y: world.ground - height,
+    width,
+    height: 14,
+  });
+  return [
+    platform("lower-left", world.width * 0.14, 56, smallWidth),
+    platform("lower-right", world.width * 0.86 - smallWidth, 56, smallWidth),
+    platform("middle-left", world.width * 0.08, 116, wideWidth),
+    platform("middle-right", world.width * 0.58, 116, wideWidth),
+    platform("upper-center", world.width * 0.33, 176, wideWidth),
+    platform("top-left", world.width * 0.2, 236, smallWidth),
+    platform("top-right", world.width * 0.8 - smallWidth, 236, smallWidth),
+  ];
 }
 
 export function createMatch({
@@ -177,9 +193,12 @@ export function createMatch({
   const fighters = roster.map((player, index) => {
     const team = player.team === "blue" ? "blue" : "red";
     const slot = teamSlots[team]++;
-    const x = team === "red"
-      ? 100 + slot * 58
-      : world.width - 100 - 44 - slot * 58;
+    const spawnSeparation = world.width * 0.18;
+    const x = multiplayerPlayers
+      ? team === "red"
+        ? world.width / 2 - spawnSeparation + slot * 58
+        : world.width / 2 + spawnSeparation - 44 - slot * 58
+      : team === "red" ? 100 : world.width - 100 - 44;
     return createFighter(player.seat ?? index, player.characterId, x, {
       world,
       playerId: player.playerId,
@@ -192,7 +211,7 @@ export function createMatch({
     status: "fight",
     fighters,
     world,
-    obstacles: multiplayerPlayers ? makeArenaObstacles(world, mapId) : [],
+    platforms: multiplayerPlayers ? makeArenaPlatforms(world) : [],
     format: selectedFormat,
     mapId,
     friendlyFire: Boolean(friendlyFire),
@@ -203,6 +222,9 @@ export function createMatch({
     elapsed: 0,
     revision: 0,
     roundId: 1,
+    audioEventSequence: 0,
+    audioEvents: [],
+    audioStepTimers: {},
     projectiles: [],
     winner: null,
     round: 1,
@@ -309,7 +331,7 @@ function requestAttack(fighter, kind, combo = false) {
   return false;
 }
 
-function updateFighter(fighter, opponents, rawInput, dt, world) {
+function updateFighter(fighter, opponents, rawInput, dt, world, platforms = []) {
   const input = rawInput ?? {};
   const previous = fighter.previousInput;
   fighter.animationTime += dt;
@@ -339,7 +361,15 @@ function updateFighter(fighter, opponents, rawInput, dt, world) {
 
   if (!fighter.hitstun) {
     if (rising(input, previous, "jump") && fighter.grounded) {
-      fighter.vy = -480;
+      const currentPlatform = platforms.find((entry) => entry.id === fighter.currentPlatformId);
+      if (input.crouch && currentPlatform) {
+        fighter.dropThroughPlatformId = currentPlatform.id;
+        fighter.currentPlatformId = null;
+        fighter.vy = 60;
+      } else {
+        fighter.vy = -480;
+        fighter.currentPlatformId = null;
+      }
       fighter.grounded = false;
     }
     if (rising(input, previous, "dash") && fighter.dashTimer <= 0) {
@@ -380,16 +410,37 @@ function updateFighter(fighter, opponents, rawInput, dt, world) {
     if (fighter.attackElapsed >= spec.startup + spec.active + spec.recovery) fighter.attack = null;
   }
   const wasGrounded = fighter.grounded;
+  const previousBottom = fighter.y + fighter.height;
   fighter.vy += 1200 * dt;
   fighter.x += fighter.vx * dt;
   fighter.y += fighter.vy * dt;
-  if (fighter.y + fighter.height >= world.ground) {
+  const currentBottom = fighter.y + fighter.height;
+  const ignoredPlatform = platforms.find((entry) => entry.id === fighter.dropThroughPlatformId);
+  if (!ignoredPlatform || currentBottom > ignoredPlatform.y + ignoredPlatform.height) {
+    fighter.dropThroughPlatformId = null;
+  }
+  const landedPlatform = fighter.vy >= 0
+    ? platforms
+      .filter((entry) => entry.id !== fighter.dropThroughPlatformId &&
+        previousBottom <= entry.y && currentBottom >= entry.y &&
+        fighter.x + fighter.width > entry.x && fighter.x < entry.x + entry.width)
+      .sort((first, second) => first.y - second.y)[0]
+    : null;
+  if (landedPlatform) {
+    fighter.y = landedPlatform.y - fighter.height;
+    fighter.vy = 0;
+    fighter.grounded = true;
+    fighter.currentPlatformId = landedPlatform.id;
+    if (!wasGrounded) fighter.landingTimer = 0.16;
+  } else if (currentBottom >= world.ground) {
     fighter.y = world.ground - fighter.height;
     fighter.vy = 0;
     fighter.grounded = true;
+    fighter.currentPlatformId = null;
     if (!wasGrounded) fighter.landingTimer = 0.16;
   } else {
     fighter.grounded = false;
+    fighter.currentPlatformId = null;
   }
   fighter.x = Math.max(0, Math.min(world.width - fighter.width, fighter.x));
   if (fighter.hitstun) fighter.vx *= Math.max(0, 1 - 4.5 * dt);
@@ -397,20 +448,6 @@ function updateFighter(fighter, opponents, rawInput, dt, world) {
   fighter.stamina = Math.min(100, fighter.stamina + 12 * dt);
   if (!fighter.attack) setEnergy(fighter, getEnergy(fighter) + 5 * dt);
   fighter.previousInput = { ...input };
-}
-
-function resolveObstacleCollision(fighter, obstacles) {
-  if (fighter.health <= 0) return;
-  for (const obstacle of obstacles) {
-    if (obstacle.health <= 0 ||
-        fighter.x + fighter.width <= obstacle.x ||
-        fighter.x >= obstacle.x + obstacle.width ||
-        fighter.y + fighter.height <= obstacle.y ||
-        fighter.y >= obstacle.y + obstacle.height) continue;
-    if (fighter.vx >= 0) fighter.x = obstacle.x - fighter.width;
-    else fighter.x = obstacle.x + obstacle.width;
-    fighter.vx = 0;
-  }
 }
 
 function attackIsActive(fighter) {
@@ -815,6 +852,7 @@ function resolvePushboxes(first, second, worldWidth) {
   const right = firstIsLeft ? second : first;
   const leftBox = getPushbox(left);
   const rightBox = getPushbox(right);
+  if (!overlaps(leftBox, rightBox)) return;
   const overlap = Math.min(leftBox.x + leftBox.width, rightBox.x + rightBox.width) - Math.max(leftBox.x, rightBox.x);
   if (overlap <= 0) return;
 
@@ -862,7 +900,8 @@ function applyHit(intent, match) {
   const { attacker, target, kind, spec, point, targetBlocking, targetFacing } = intent;
   const comboScale = Math.max(0.55, 1 - Math.max(0, attacker.comboHits - 1) * 0.08);
   let damage = Math.max(1, Math.round((spec.damage + attacker.damageBonus) * comboScale));
-  if (targetBlocking && targetFacing === -attacker.facing) {
+  const blocked = targetBlocking && targetFacing === -attacker.facing;
+  if (blocked) {
     damage = Math.max(1, Math.floor(damage / 4));
     target.vx = attacker.facing * 65;
   } else {
@@ -873,6 +912,11 @@ function applyHit(intent, match) {
   }
   const wasAlive = target.health > 0;
   target.health = Math.max(0, target.health - damage);
+  target.lastDamage = {
+    attackerSeat: attacker.seat,
+    attack: kind,
+    point,
+  };
   setEnergy(attacker, getEnergy(attacker) + Math.max(8, damage * 2));
   if (wasAlive && target.health <= 0 && match.matchMode === "team-deathmatch") {
     target.respawnTimer = match.respawnDelay;
@@ -884,9 +928,19 @@ function applyHit(intent, match) {
     attack: kind,
     point,
   };
+  recordAudioEvent(match, blocked ? "block" : "hit", attacker.seat, point.x, point.y, {
+    attack: kind,
+    targetSeat: target.seat,
+    damage,
+  });
   target.attack = null;
   attacker.comboHits += 1;
   attacker.comboTimer = 1.1;
+  if (wasAlive && target.health <= 0) {
+    recordAudioEvent(match, "knockout", attacker.seat, target.x + target.width / 2, target.y + target.height / 2, {
+      targetSeat: target.seat,
+    });
+  }
 }
 
 function launchProjectiles(match) {
@@ -907,6 +961,9 @@ function launchProjectiles(match) {
       knockback: spec.knockback,
       life: 1.8,
     });
+    recordAudioEvent(match, "projectile-launch", fighter.seat, worldX, fighter.y + point.y, {
+      attack: "spiritBlast",
+    });
   }
 }
 
@@ -920,15 +977,6 @@ function updateProjectiles(match, dt) {
     if (projectile.life <= 0 || projectile.x < -projectile.radius || projectile.x > world.width + projectile.radius) continue;
     const attacker = match.fighters.find((fighter) => fighter.seat === projectile.owner);
     if (!attacker) continue;
-    const obstacle = (match.obstacles ?? []).find((entry) => entry.health > 0 &&
-      projectile.x + projectile.radius >= entry.x &&
-      projectile.x - projectile.radius <= entry.x + entry.width &&
-      projectile.y + projectile.radius >= entry.y &&
-      projectile.y - projectile.radius <= entry.y + entry.height);
-    if (obstacle) {
-      obstacle.health = Math.max(0, obstacle.health - projectile.damage);
-      continue;
-    }
     const target = match.fighters.find((fighter) => {
       if (fighter.health <= 0 || fighter.spawnProtection > 0 || fighter.playerId === attacker.playerId) return false;
       if (!match.friendlyFire && fighter.team === attacker.team) return false;
@@ -947,6 +995,9 @@ function updateProjectiles(match, dt) {
         targetBlocking: target.blocking,
         targetFacing: target.facing,
       }, match);
+      recordAudioEvent(match, "projectile-impact", projectile.owner, projectile.x, projectile.y, {
+        targetSeat: target.seat,
+      });
       continue;
     }
     remaining.push(projectile);
@@ -983,6 +1034,9 @@ function updateRespawns(match, dt, world) {
     fighter.y = world.ground - fighter.height;
     fighter.vx = 0;
     fighter.vy = 0;
+    fighter.grounded = true;
+    fighter.currentPlatformId = null;
+    fighter.dropThroughPlatformId = null;
     fighter.attack = null;
     fighter.hitstun = 0;
     fighter.spawnProtection = 1.5;
@@ -1000,11 +1054,45 @@ export function stepMatch(match, inputA = {}, inputB = {}, dt = 1 / 60) {
   if (match.status !== "fight") return match;
   const world = match.world ?? WORLD;
   const inputs = Array.isArray(inputA) ? inputA : [inputA, inputB];
+  match.audioEvents ??= [];
+  match.audioStepTimers ??= {};
+  const previousFighters = match.fighters.map((fighter) => ({
+    x: fighter.x,
+    y: fighter.y,
+    attackSerial: fighter.attackSerial,
+    grounded: fighter.grounded,
+    dashTimer: fighter.dashTimer,
+  }));
   for (let index = 0; index < match.fighters.length; index += 1) {
     const fighter = match.fighters[index];
     const opponents = match.fighters.filter((entry) => entry !== fighter && (match.friendlyFire || entry.team !== fighter.team));
-    updateFighter(fighter, opponents, inputs[index] ?? {}, dt, world);
-    resolveObstacleCollision(fighter, match.obstacles ?? []);
+    updateFighter(fighter, opponents, inputs[index] ?? {}, dt, world, match.platforms ?? []);
+    const previous = previousFighters[index];
+    if (fighter.attackSerial > previous.attackSerial && fighter.attack) {
+      recordAudioEvent(match, "attack", fighter.seat, fighter.x + fighter.width / 2, fighter.y + fighter.height / 2, {
+        attack: fighter.attack,
+      });
+    }
+    if (previous.grounded && !fighter.grounded && fighter.vy < 0) {
+      recordAudioEvent(match, "jump", fighter.seat, fighter.x + fighter.width / 2, fighter.y + fighter.height, {});
+    } else if (!previous.grounded && fighter.grounded) {
+      recordAudioEvent(match, "land", fighter.seat, fighter.x + fighter.width / 2, fighter.y + fighter.height, {});
+    }
+    if (!fighter.attack && fighter.dashTimer > previous.dashTimer) {
+      recordAudioEvent(match, "dash", fighter.seat, fighter.x + fighter.width / 2, fighter.y + fighter.height / 2, {});
+    }
+    if (fighter.health > 0 && fighter.grounded && !fighter.attack &&
+        Math.abs(fighter.x - previous.x) > 1) {
+      const stepTimer = (match.audioStepTimers[fighter.seat] ?? 0) - dt;
+      if (stepTimer <= 0) {
+        recordAudioEvent(match, "footstep", fighter.seat, fighter.x + fighter.width / 2, fighter.y + fighter.height, {});
+        match.audioStepTimers[fighter.seat] = 0.34;
+      } else {
+        match.audioStepTimers[fighter.seat] = stepTimer;
+      }
+    } else {
+      match.audioStepTimers[fighter.seat] = 0;
+    }
   }
   for (let first = 0; first < match.fighters.length; first += 1) {
     for (let second = first + 1; second < match.fighters.length; second += 1) {
@@ -1048,6 +1136,9 @@ export function stepMatch(match, inputA = {}, inputB = {}, dt = 1 / 60) {
     match.winner = winnerTeam === null ? null : match.fighters.find((fighter) => fighter.team === winnerTeam)?.seat ?? null;
     for (const fighter of match.fighters) fighter.resultState = fighter.team === winnerTeam ? "victory" : "defeat";
     match.projectiles = [];
+    recordAudioEvent(match, "match-end", match.winner ?? match.fighters[0]?.seat ?? 0, world.width / 2, world.ground, {
+      winnerTeam,
+    });
   }
   return match;
 }

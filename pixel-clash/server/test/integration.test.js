@@ -53,6 +53,16 @@ function request(socket, event, payload) {
   });
 }
 
+function clientInput(overrides = {}) {
+  return {
+    left: false, right: false, jump: false, crouch: false, block: false, dash: false,
+    lightPunch: false, heavyPunch: false, kick: false, heavyKick: false, sweep: false,
+    jumpAttack: false, dashAttack: false, special: false, secondarySpecial: false,
+    ultimate: false, spiritBlast: false, shadowRush: false, skyBreaker: false,
+    ...overrides,
+  };
+}
+
 function waitForMatch(socket, predicate) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -112,13 +122,25 @@ test("two independent Socket.IO clients create a room and receive the same attac
   assert.equal((await request(second, "room:ready", { ready: true })).ok, true);
   const [firstInitial, secondInitial] = await Promise.all([firstFight, secondFight]);
   assert.equal(firstInitial.roundId, secondInitial.roundId);
+  assert.equal(firstInitial.world.width, 1_600);
+  const red = firstInitial.fighters.find((fighter) => fighter.team === "red");
+  const blue = firstInitial.fighters.find((fighter) => fighter.team === "blue");
+  assert.ok(blue.x - (red.x + red.width) < 960, "both 1v1 fighters should fit inside the initial camera width");
+  assert.deepEqual(firstInitial.fighters.map((fighter) => fighter.x), secondInitial.fighters.map((fighter) => fighter.x));
 
-  const attackState = (state) => state.fighters[0].attack === "lightPunch" && state.fighters[0].attackSerial > 0;
+  const movedState = waitForMatch(first, (state) => state.fighters[0].x > red.x + 12);
+  first.emit("room:input", { input: clientInput({ right: true }) });
+  const movedSnapshot = await movedState;
+  assert.ok(movedSnapshot.fighters[0].x > red.x + 12, "the complete browser input packet should move the local fighter");
+
+  const attackState = (state) => state.fighters[0].attack === "secondarySpecial" && state.fighters[0].attackSerial > 0;
   const firstAttack = waitForMatch(first, attackState);
   const secondAttack = waitForMatch(second, attackState);
-  first.emit("room:input", { input: { lightPunch: true } });
+  first.emit("room:input", { input: clientInput({ secondarySpecial: true }) });
   const [firstSnapshot, secondSnapshot] = await Promise.all([firstAttack, secondAttack]);
   assert.equal(firstSnapshot.revision, secondSnapshot.revision);
-  assert.equal(firstSnapshot.fighters[0].attack, secondSnapshot.fighters[0].attack);
+  assert.equal(firstSnapshot.fighters[0].attack, "secondarySpecial");
   assert.equal(firstSnapshot.fighters[0].attackStartedAt, secondSnapshot.fighters[0].attackStartedAt);
+  assert.ok(firstSnapshot.audioEvents.some((event) => event.type === "attack" && event.attack === "secondarySpecial"));
+  assert.deepEqual(firstSnapshot.audioEvents, secondSnapshot.audioEvents);
 });

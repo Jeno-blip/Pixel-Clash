@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { io, type Socket } from "socket.io-client";
 import { CHARACTERS } from "../../shared/combat.js";
+import { audioManager, DEFAULT_AUDIO_SETTINGS, type AudioSettings } from "./audio/AudioManager.js";
 
 const GameCanvas = lazy(() => import("./game/GameCanvas"));
 
@@ -24,7 +25,9 @@ type Profile = {
   level: number;
   difficulty: "EASY" | "NORMAL" | "HARD";
   quality: "LOW" | "MEDIUM" | "HIGH";
-  volume: number;
+  audioSettings: AudioSettings;
+  cameraZoom: "near" | "normal" | "wide";
+  cameraMode: "follow" | "combat" | "wide";
 };
 type RoomPlayer = {
   seat: number;
@@ -85,7 +88,9 @@ function loadProfile(): Profile {
     level: 1,
     difficulty: "NORMAL",
     quality: "HIGH",
-    volume: 70,
+    audioSettings: { ...DEFAULT_AUDIO_SETTINGS },
+    cameraZoom: "normal",
+    cameraMode: "combat",
   };
   try {
     const stored = localStorage.getItem(PROFILE_KEY);
@@ -99,6 +104,16 @@ function loadProfile(): Profile {
         ? parsed.displayName.trim()
         : "",
       cosmetics: { ...DEFAULT_COSMETICS, ...parsed.cosmetics },
+      audioSettings: Object.fromEntries(
+        Object.entries(DEFAULT_AUDIO_SETTINGS).map(([key, fallbackValue]) => {
+          const value = parsed.audioSettings?.[key];
+          return [key, typeof fallbackValue === "boolean"
+            ? typeof value === "boolean" ? value : fallbackValue
+            : Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallbackValue];
+        }),
+      ) as AudioSettings,
+      cameraZoom: ["near", "normal", "wide"].includes(parsed.cameraZoom) ? parsed.cameraZoom : fallback.cameraZoom,
+      cameraMode: ["follow", "combat", "wide"].includes(parsed.cameraMode) ? parsed.cameraMode : fallback.cameraMode,
     };
   } catch {
     return fallback;
@@ -129,6 +144,8 @@ function App() {
   const [connected, setConnected] = useState(false);
   const [room, setRoom] = useState<Room | null>(null);
   const [seat, setSeat] = useState<number | null>(null);
+  const seatRef = useRef<number | null>(seat);
+  seatRef.current = seat;
   const [roomCodeInput, setRoomCodeInput] = useState(new URLSearchParams(window.location.search).get("room")?.toUpperCase() ?? "");
   const [roomPassword, setRoomPassword] = useState("");
   const [joinPassword, setJoinPassword] = useState("");
@@ -140,6 +157,43 @@ function App() {
   const [gameKey, setGameKey] = useState(0);
   const [gameResult, setGameResult] = useState<number | null | undefined>(undefined);
   const [returnAfterCustomize, setReturnAfterCustomize] = useState<View>("menu");
+  const [audioEnabled, setAudioEnabled] = useState(false);
+
+  useEffect(() => {
+    audioManager.setSettings(profile.audioSettings);
+  }, [profile.audioSettings]);
+
+  useEffect(() => {
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      const isControl = target instanceof Element && Boolean(target.closest("button, select, input"));
+      void audioManager.unlock().then((unlocked) => {
+        setAudioEnabled(unlocked);
+        if (unlocked && isControl) audioManager.playUi("click", { volume: 0.3 });
+      });
+    };
+    const handleKeyDown = () => {
+      void audioManager.unlock().then(setAudioEnabled);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (page === "lobby") {
+      audioManager.setMusic("lobby");
+    } else if (page === "game") {
+      if (gameResult === undefined) audioManager.setMusic("battle");
+      else if (gameResult === null) audioManager.setMusic(null);
+      else audioManager.setMusic(gameResult === (gameMode === "online" ? seat : 0) ? "victory" : "defeat");
+    } else {
+      audioManager.setMusic(null);
+    }
+  }, [page, gameMode, gameResult, seat]);
 
   useEffect(() => {
     localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
@@ -162,6 +216,7 @@ function App() {
     socketRef.current = newSocket;
     setSocket(newSocket);
     let sawRoomAfterConnect = false;
+    let previousRoom: Room | null = null;
     let resumeTimer: number | undefined;
     newSocket.on("connect", () => {
       setConnected(true);
@@ -189,6 +244,15 @@ function App() {
     });
     newSocket.on("disconnect", () => setConnected(false));
     newSocket.on("room:update", (nextRoom: Room) => {
+      if (previousRoom?.roomCode === nextRoom.roomCode) {
+        if (nextRoom.players.length > previousRoom.players.length) audioManager.playUi("join");
+        else if (nextRoom.players.length < previousRoom.players.length) audioManager.playUi("leave");
+        const priorReady = previousRoom.players.find((player) => player.seat === seatRef.current)?.ready;
+        const nextReady = nextRoom.players.find((player) => player.seat === seatRef.current)?.ready;
+        if (priorReady !== nextReady && nextReady !== undefined) audioManager.playUi(nextReady ? "ready" : "click");
+        if (nextRoom.status === "countdown" && previousRoom.status !== "countdown") audioManager.playUi("countdown");
+      }
+      previousRoom = nextRoom;
       sawRoomAfterConnect = true;
       window.clearTimeout(resumeTimer);
       setRoom(nextRoom);
@@ -215,6 +279,7 @@ function App() {
     newSocket.on("match:state", (state: MatchState) => setMatchState(state));
     newSocket.on("room:notice", (data: { message: string }) => setNotice(data.message));
     newSocket.on("room:ended", (data: { message: string }) => {
+      audioManager.playUi("leave");
       setNotice(data.message);
       setRoom(null);
       setSeat(null);
@@ -243,6 +308,13 @@ function App() {
     }));
   }, []);
 
+  const patchAudioSettings = (patch: Partial<AudioSettings>) => {
+    setProfile((current) => ({
+      ...current,
+      audioSettings: { ...current.audioSettings, ...patch },
+    }));
+  };
+
   const saveNickname = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const name = nicknameDraft.trim();
@@ -265,14 +337,18 @@ function App() {
     const currentSocket = socketRef.current;
     if (!currentSocket?.connected) {
       setConnectionError("Waiting for the multiplayer server connection.");
+      audioManager.playUi("error");
       return;
     }
     currentSocket.emit(event, payload, (result: { ok: boolean; error?: string; roomCode?: string; seat?: number }) => {
       if (!result?.ok) {
         setConnectionError(result?.error ?? "The multiplayer request failed.");
+        audioManager.playUi("error");
         return;
       }
       setConnectionError("");
+      if (event === "room:create" || event === "room:rematch") audioManager.playUi("confirm");
+      else if (event === "room:join" || event === "room:quick-match") audioManager.playUi("join");
       if (result.roomCode) {
         localStorage.setItem(ROOM_KEY, result.roomCode);
         setSeat(result.seat ?? null);
@@ -686,11 +762,54 @@ function App() {
               <option>EASY</option><option>NORMAL</option><option>HARD</option>
             </select>
           </label>
-          <label className="field-label range-label">SOUND VOLUME
-            <input type="range" min="0" max="100" value={profile.volume} onChange={(event) => patchProfile({ volume: Number(event.target.value) })} />
-            <span>{profile.volume}%</span>
+          <div className="section-label">AUDIO MIX</div>
+          {([
+            ["masterVolume", "MASTER"],
+            ["musicVolume", "MUSIC"],
+            ["effectsVolume", "COMBAT EFFECTS"],
+            ["uiVolume", "UI SOUNDS"],
+          ] as const).map(([key, label]) => (
+            <label className="field-label range-label" key={key}>{label}
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={Math.round(profile.audioSettings[key] * 100)}
+                onChange={(event) => patchAudioSettings({ [key]: Number(event.target.value) / 100 })}
+              />
+              <span>{Math.round(profile.audioSettings[key] * 100)}%</span>
+            </label>
+          ))}
+          <label className="check-field">
+            <input type="checkbox" checked={profile.audioSettings.muteAll} onChange={(event) => patchAudioSettings({ muteAll: event.target.checked })} />
+            MUTE ALL AUDIO
           </label>
-          <p className="muted">Sound controls are saved for later audio support. Keyboard: A/D move · W jump · J/K/L attack · Space block · U/I abilities.</p>
+          <label className="check-field">
+            <input type="checkbox" checked={profile.audioSettings.muteMusic} onChange={(event) => patchAudioSettings({ muteMusic: event.target.checked })} />
+            MUTE MUSIC
+          </label>
+          <label className="check-field">
+            <input type="checkbox" checked={profile.audioSettings.muteEffects} onChange={(event) => patchAudioSettings({ muteEffects: event.target.checked })} />
+            MUTE EFFECTS AND UI
+          </label>
+          <button className="secondary-button" onClick={async () => {
+            const enabled = await audioManager.unlock();
+            setAudioEnabled(enabled);
+            if (enabled) audioManager.playUi("confirm");
+          }}>ENABLE AUDIO</button>
+          <p className="muted">{audioEnabled ? "Audio is enabled." : "Audio starts after your first interaction. Your mix settings are saved on this device."}</p>
+          <div className="section-label">CAMERA</div>
+          <label className="field-label">CAMERA DISTANCE
+            <select value={profile.cameraZoom} onChange={(event) => patchProfile({ cameraZoom: event.target.value as Profile["cameraZoom"] })}>
+              <option value="near">NEAR</option><option value="normal">NORMAL</option><option value="wide">WIDE</option>
+            </select>
+          </label>
+          <label className="field-label">CAMERA FOCUS
+            <select value={profile.cameraMode} onChange={(event) => patchProfile({ cameraMode: event.target.value as Profile["cameraMode"] })}>
+              <option value="follow">FOLLOW ME</option><option value="combat">COMBAT FOCUS</option><option value="wide">WIDE ARENA</option>
+            </select>
+          </label>
+          <p className="muted">Keyboard: A/D move · W jump · S+W drop through platforms · J/K/L attack · Space block · U/I abilities · F3 debug · F4 colliders.</p>
           <button className="back-button" onClick={() => setPage("menu")}>← BACK TO MAIN MENU</button>
         </section>
       )}
@@ -718,6 +837,8 @@ function App() {
               seat={seat}
               quality={profile.quality}
               difficulty={profile.difficulty}
+              cameraZoom={profile.cameraZoom}
+              cameraMode={profile.cameraMode}
               onResult={reportResult}
             />
           </Suspense>

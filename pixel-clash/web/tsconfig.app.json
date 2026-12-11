@@ -18,5 +18,5 @@
     "checkJs": false,
     "types": ["vite/client"]
   },
-  "include": ["src", "../shared/combat.js"]
+  "include": ["src", "../shared/combat.js", "../shared/camera.js"]
 }

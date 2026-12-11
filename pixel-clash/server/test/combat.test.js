@@ -2,6 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createMatch, startAttack, stepMatch } from "../../shared/combat.js";
 
+function advanceToPlatform(match, fighter, platformId, startInput = {}) {
+  stepMatch(match, [startInput, {}], {}, 1 / 60);
+  for (let frame = 0; frame < 60; frame += 1) {
+    if (fighter.grounded && fighter.currentPlatformId === platformId) return;
+    stepMatch(match, [{}, {}], {}, 1 / 60);
+  }
+  assert.equal(fighter.currentPlatformId, platformId);
+}
+
 test("shared combat waits for startup and applies each attack only once", () => {
   const match = createMatch();
   const [player, opponent] = match.fighters;
@@ -46,6 +55,119 @@ test("overlapping fighters are separated without crossing the stage walls", () =
   assert.ok(left.x >= 0);
   assert.ok(right.x <= 960 - right.width);
   assert.ok(left.x + left.width - 8 <= right.x + 0.001);
+});
+
+test("fighters can jump over opponents and face them after crossing", () => {
+  const match = createMatch({
+    players: [
+      { seat: 0, name: "Jumper", team: "red" },
+      { seat: 1, name: "Opponent", team: "blue" },
+    ],
+    format: 1,
+  });
+  const [jumper, opponent] = match.fighters;
+  jumper.x = 300;
+  opponent.x = 350;
+
+  for (let frame = 0; frame < 45; frame += 1) {
+    stepMatch(match, [{ right: true, jump: frame === 0 }, {}], {}, 1 / 60);
+  }
+
+  assert.ok(jumper.x > opponent.x + opponent.width);
+  assert.equal(jumper.facing, -1);
+});
+
+test("one-way platforms support landing, jumping through, and dropping through", () => {
+  const match = createMatch({
+    players: [
+      { seat: 0, name: "Platform Fighter", team: "red" },
+      { seat: 1, name: "Opponent", team: "blue" },
+    ],
+    format: 1,
+  });
+  const [fighter] = match.fighters;
+  const platform = match.platforms.find((entry) => entry.id === "lower-left");
+  fighter.x = platform.x + 24;
+  fighter.y = platform.y - fighter.height - 1;
+  fighter.vy = 120;
+  fighter.grounded = false;
+  stepMatch(match, [{}, {}], {}, 1 / 60);
+  assert.equal(fighter.currentPlatformId, platform.id);
+  assert.equal(fighter.grounded, true);
+  assert.equal(fighter.y, platform.y - fighter.height);
+
+  fighter.y = match.world.ground - fighter.height;
+  fighter.vy = 0;
+  fighter.grounded = true;
+  fighter.currentPlatformId = null;
+  for (let frame = 0; frame < 20; frame += 1) {
+    stepMatch(match, [{ jump: frame === 0 }, {}], {}, 1 / 60);
+  }
+  assert.ok(fighter.y + fighter.height < platform.y, "the fighter should pass upward through the platform");
+
+  fighter.y = platform.y - fighter.height;
+  fighter.vy = 0;
+  fighter.grounded = true;
+  fighter.currentPlatformId = platform.id;
+  stepMatch(match, [{ jump: true, crouch: true }, {}], {}, 1 / 60);
+  assert.equal(fighter.grounded, false);
+  assert.equal(fighter.dropThroughPlatformId, platform.id);
+  for (let frame = 0; frame < 30; frame += 1) stepMatch(match, [{}, {}], {}, 1 / 60);
+  assert.equal(fighter.grounded, true);
+  assert.equal(fighter.currentPlatformId, null);
+  assert.equal(fighter.y, match.world.ground - fighter.height);
+});
+
+test("ground, middle, and upper platform routes are reachable with successive jumps", () => {
+  const match = createMatch({
+    players: [
+      { seat: 0, name: "Climber", team: "red" },
+      { seat: 1, name: "Opponent", team: "blue" },
+    ],
+    format: 1,
+  });
+  const [fighter] = match.fighters;
+  const lower = match.platforms.find((entry) => entry.id === "lower-left");
+  const middle = match.platforms.find((entry) => entry.id === "middle-left");
+  const upper = match.platforms.find((entry) => entry.id === "upper-center");
+  const top = match.platforms.find((entry) => entry.id === "top-left");
+  fighter.x = lower.x + 24;
+
+  advanceToPlatform(match, fighter, lower.id, { jump: true });
+  advanceToPlatform(match, fighter, middle.id, { jump: true });
+  const upperOverlapX = upper.x - fighter.width + 2;
+  while (fighter.x < upperOverlapX) stepMatch(match, [{ right: true }, {}], {}, 1 / 60);
+  stepMatch(match, [{}, {}], {}, 1 / 60);
+  assert.equal(fighter.currentPlatformId, middle.id);
+  advanceToPlatform(match, fighter, upper.id, { jump: true });
+  advanceToPlatform(match, fighter, top.id, { jump: true });
+});
+
+test("fighters can attack and receive knockback while standing on a platform", () => {
+  const match = createMatch({
+    players: [
+      { seat: 0, name: "Attacker", team: "red" },
+      { seat: 1, name: "Target", team: "blue" },
+    ],
+    format: 1,
+  });
+  const [attacker, target] = match.fighters;
+  const platform = match.platforms.find((entry) => entry.id === "middle-left");
+  attacker.x = platform.x + 40;
+  target.x = attacker.x + attacker.width;
+  for (const fighter of [attacker, target]) {
+    fighter.y = platform.y - fighter.height;
+    fighter.grounded = true;
+    fighter.currentPlatformId = platform.id;
+  }
+  attacker.facing = 1;
+  target.facing = -1;
+  assert.equal(startAttack(attacker, "lightPunch"), true);
+
+  stepMatch(match, [{}, {}], {}, 0.1);
+
+  assert.equal(target.health, 94);
+  assert.ok(target.vx > 0);
 });
 
 test("simultaneous attacks trade instead of cancelling the second hit", () => {
@@ -95,7 +217,8 @@ test("six-versus-six matches simulate twelve fighters in the configured world", 
   assert.equal(match.fighters.length, 12);
   assert.equal(match.world.width, 4_800);
   assert.equal(match.world.height, 2_400);
-  assert.equal(match.obstacles.length, 2);
+  assert.equal(match.platforms.length, 7);
+  assert.equal(match.obstacles, undefined);
   assert.equal(match.fighters.filter((fighter) => fighter.team === "red").length, 6);
   assert.equal(match.fighters.filter((fighter) => fighter.team === "blue").length, 6);
   for (let frame = 0; frame < 600; frame += 1) stepMatch(match, Array(12).fill({}), {}, 1 / 60);
@@ -124,7 +247,7 @@ test("team deathmatch scores eliminations and respawns fighters with protection"
   assert.ok(target.spawnProtection > 0);
 });
 
-test("team attacks ignore allies and arena barriers block fighters and absorb projectiles", () => {
+test("team attacks ignore allies and projectiles pass through one-way platforms", () => {
   const players = [
     { seat: 0, name: "Red One", team: "red" },
     { seat: 1, name: "Red Two", team: "red" },
@@ -141,29 +264,22 @@ test("team attacks ignore allies and arena barriers block fighters and absorb pr
   assert.equal(ally.health, 100);
   assert.ok(target.health < 100);
 
-  const obstacle = match.obstacles[0];
-  attacker.attack = null;
-  attacker.attackCooldown = 0;
-  attacker.x = obstacle.x - attacker.width - 1;
-  attacker.y = obstacle.y;
-  stepMatch(match, [{ right: true }, {}, {}, {}], {}, 0.05);
-  assert.equal(attacker.x, obstacle.x - attacker.width);
-
-  const previousHealth = obstacle.health;
+  const platform = match.platforms[0];
+  target.x = platform.x + 500;
   match.projectiles.push({
-    id: "barrier-test",
+    id: "platform-pass-test",
     owner: attacker.seat,
-    x: obstacle.x - 12,
-    y: obstacle.y + 20,
+    x: platform.x - 20,
+    y: platform.y + 7,
     vx: 460,
     radius: 11,
     damage: 25,
     knockback: 100,
     life: 1,
   });
-  stepMatch(match, [], {}, 1 / 30);
-  assert.equal(obstacle.health, previousHealth - 25);
-  assert.equal(match.projectiles.length, 0);
+  stepMatch(match, [], {}, 0.1);
+  assert.equal(match.projectiles.length, 1);
+  assert.ok(match.projectiles[0].x > platform.x);
 });
 
 test("J, J, K queues Dragon Strike as a combo cancel", () => {
