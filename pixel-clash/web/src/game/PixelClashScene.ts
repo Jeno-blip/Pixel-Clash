@@ -25,12 +25,21 @@ type Cosmetics = {
   hairStyle: "short" | "spiky" | "long";
   headband: boolean;
   height: number;
+  pants: string;
+  shoes: string;
+  outfitStyle: "classic" | "jacket" | "armor";
+  pantsStyle: "trousers" | "shorts";
+  mask: boolean;
+  gloves: boolean;
 };
+type DropDownKey = "X" | "C" | "ARROWDOWN";
+type ParticleEffect = { x: number; y: number; vx: number; vy: number; life: number; color: number; damage?: number };
 type SceneOptions = {
   mode: GameMode;
   characterId: string;
   opponentId?: string;
   cosmetics: Cosmetics;
+  dropDownKey: DropDownKey;
   socket?: Socket | null;
   stage?: number;
   quality?: "LOW" | "MEDIUM" | "HIGH";
@@ -72,7 +81,8 @@ export class PixelClashScene extends Phaser.Scene {
   private localJumpVelocity = 0;
   private showColliderDebug = false;
   private previousHealth: number[] = [];
-  private effects: Array<{ x: number; y: number; vx: number; vy: number; life: number; color: number; damage?: number }> = [];
+  private effects: ParticleEffect[] = [];
+  private readonly effectPool: ParticleEffect[] = [];
   private fighterLabels: Phaser.GameObjects.Text[] = [];
   private skillLabels: Phaser.GameObjects.Text[] = [];
   private pendingUiActions = new Set<string>();
@@ -193,6 +203,7 @@ export class PixelClashScene extends Phaser.Scene {
     this.hud.setScrollFactor(0);
     this.keys = this.input.keyboard!.addKeys({
       left: "A", right: "D", jump: "W", crouch: "S", block: "SPACE",
+      dropDown: this.options.dropDownKey === "ARROWDOWN" ? "DOWN" : this.options.dropDownKey,
       dash: "SHIFT", lightPunch: "J", heavyPunch: "K", kick: "L",
       special: "U", ultimate: "I", spiritBlast: "O", secondarySpecial: "P", rematch: "R",
       debugOverlay: "F3", colliderDebug: "F4",
@@ -362,7 +373,9 @@ export class PixelClashScene extends Phaser.Scene {
       const characterSound = event.attack === "special"
         ? fighter?.characterId === "shadow" ? "shadow-rush"
           : fighter?.characterId === "titan" ? "sky-breaker"
-            : "dragon-strike"
+            : fighter?.characterId === "volt" ? "lightning-kick"
+              : fighter?.characterId === "viper" ? "kick-heavy"
+                : "dragon-strike"
         : event.attack === "secondarySpecial"
           ? fighter?.characterId === "shadow" ? "shadow-rush"
             : fighter?.characterId === "titan" ? "sky-breaker"
@@ -405,6 +418,7 @@ export class PixelClashScene extends Phaser.Scene {
     const pressed = (key: string) => Boolean(this.keys[key] && Phaser.Input.Keyboard.JustDown(this.keys[key])) ||
       Boolean(this.touchInput[key] && !this.previousTouchInput[key]) || this.pendingUiActions.has(key);
     const crouch = down("crouch");
+    const jumpPressed = pressed("jump");
     const kickPressed = pressed("kick");
     const punchPressed = pressed("lightPunch");
     const heavyPunchPressed = pressed("heavyPunch");
@@ -419,7 +433,8 @@ export class PixelClashScene extends Phaser.Scene {
     const input: Record<string, boolean> = {
       left: down("left"),
       right: down("right"),
-      jump: pressed("jump"),
+      jump: jumpPressed,
+      dropDown: pressed("dropDown") || (crouch && jumpPressed) || (crouch && pressed("block")),
       crouch,
       block: down("block"),
       dash: pressed("dash"),
@@ -512,22 +527,35 @@ export class PixelClashScene extends Phaser.Scene {
   }
 
   private burst(x: number, y: number, color: number, count: number, damage?: number) {
+    const maxParticles = this.options.quality === "LOW" ? 30 : this.options.quality === "MEDIUM" ? 65 : 100;
     for (let index = 0; index < count; index += 1) {
       const angle = Math.random() * Math.PI * 2;
       const speed = 55 + Math.random() * 180;
-      const maxParticles = this.options.quality === "LOW" ? 30 : this.options.quality === "MEDIUM" ? 65 : 100;
-      if (this.effects.length >= maxParticles) this.effects.shift();
-      this.effects.push({
+      let effect: ParticleEffect | undefined;
+      if (this.effects.length >= maxParticles) {
+        effect = this.effects[0];
+        this.effects[0] = this.effects[this.effects.length - 1];
+        this.effects.pop();
+      } else effect = this.effectPool.pop();
+      const particle = effect ?? { x: 0, y: 0, vx: 0, vy: 0, life: 0, color: 0 };
+      Object.assign(particle, {
         x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed - 35,
         life: 0.22 + Math.random() * 0.24, color, damage: index === 0 ? damage : undefined,
       });
+      this.effects.push(particle);
     }
   }
 
   private updateEffects(dt: number) {
-    this.effects = this.effects.filter((effect) => effect.life > 0);
-    for (const effect of this.effects) {
+    for (let index = this.effects.length - 1; index >= 0; index -= 1) {
+      const effect = this.effects[index];
       effect.life -= dt;
+      if (effect.life <= 0) {
+        const last = this.effects.pop()!;
+        if (index < this.effects.length) this.effects[index] = last;
+        if (this.effectPool.length < 100) this.effectPool.push(effect);
+        continue;
+      }
       effect.x += effect.vx * dt;
       effect.y += effect.vy * dt;
       effect.vy += 170 * dt;
@@ -721,6 +749,8 @@ export class PixelClashScene extends Phaser.Scene {
     const accent = Phaser.Display.Color.HexStringToColor(cos?.accent ?? fighter.accent).color;
     const skin = Phaser.Display.Color.HexStringToColor(cos?.skin ?? "#e6b287").color;
     const hair = Phaser.Display.Color.HexStringToColor(cos?.hair ?? "#292437").color;
+    const pants = Phaser.Display.Color.HexStringToColor(cos?.pants ?? "#34384c").color;
+    const shoes = Phaser.Display.Color.HexStringToColor(cos?.shoes ?? fighter.accent).color;
     const scale = cos?.height ?? 1;
     const x = Math.round(fighter.x);
     const y = Math.round(fighter.y + fighter.height - fighter.height * scale);
@@ -739,15 +769,15 @@ export class PixelClashScene extends Phaser.Scene {
     const foot = (point: { x: number; y: number }) => {
       const footX = px(point.x) - (facing > 0 ? 1 : 11);
       g.fillStyle(0x172033, 1).fillRect(footX - 1, py(point.y) - 3, 14, 7 * scale);
-      g.fillStyle(accent, 1).fillRect(footX, py(point.y) - 2, 12, 5 * scale);
+      g.fillStyle(shoes, 1).fillRect(footX, py(point.y) - 2, 12, 5 * scale);
       g.fillStyle(0xf4d089, 0.8).fillRect(footX + (facing > 0 ? 8 : 1), py(point.y) - 2, 3, 2 * scale);
     };
 
     g.fillStyle(0x080d16, 0.5).fillEllipse(x + 22, fighter.y + fighter.height + 2, 54, 9);
     segment(pose.hipBack, pose.kneeBack, color, 9 * scale);
-    segment(pose.kneeBack, pose.ankleBack, accent, 7 * scale);
+    segment(pose.kneeBack, pose.ankleBack, cos?.pantsStyle === "shorts" ? skin : pants, 7 * scale);
     segment(pose.hipFront, pose.kneeFront, color, 10 * scale);
-    segment(pose.kneeFront, pose.ankleFront, accent, 8 * scale);
+    segment(pose.kneeFront, pose.ankleFront, cos?.pantsStyle === "shorts" ? skin : pants, 8 * scale);
     foot(pose.footBack);
     foot(pose.footFront);
 
@@ -758,20 +788,27 @@ export class PixelClashScene extends Phaser.Scene {
     g.fillStyle(color, 1).fillRoundedRect(Math.min(torsoLeft, torsoRight), py(pose.torsoTop), torsoWidth, (pose.torsoBottom - pose.torsoTop) * scale, 4);
     g.fillStyle(accent, 1).fillRect(Math.min(px(pose.hipBack.x), px(pose.hipFront.x)), py(pose.torsoBottom - 9), Math.abs(px(pose.hipFront.x) - px(pose.hipBack.x)) + 6, 5 * scale);
     g.fillStyle(0xffffff, 0.16).fillRect(Math.min(torsoLeft, torsoRight) + 3, py(pose.torsoTop) + 4, Math.max(2, torsoWidth * 0.22), (pose.torsoBottom - pose.torsoTop - 12) * scale);
+    if (cos?.outfitStyle === "jacket") {
+      g.lineStyle(2 * scale, accent, 0.9).lineBetween(px(22), py(pose.torsoTop + 4), px(22), py(pose.torsoBottom - 8));
+      g.fillStyle(accent, 1).fillTriangle(px(17), py(pose.torsoTop + 2), px(22), py(pose.torsoTop + 11), px(27), py(pose.torsoTop + 2));
+    } else if (cos?.outfitStyle === "armor") {
+      g.fillStyle(accent, 1).fillRoundedRect(px(5), py(pose.torsoTop + 1), 9 * scale, 8 * scale, 2);
+      g.fillRoundedRect(px(30), py(pose.torsoTop + 1), 9 * scale, 8 * scale, 2);
+    }
     segment({ x: 22, y: pose.torsoTop }, pose.neck, skin, 6 * scale);
     joint(pose.hipBack, 5 * scale, color);
     joint(pose.hipFront, 5 * scale, color);
 
     segment(pose.shoulderBack, pose.elbowBack, color, 8 * scale);
-    segment(pose.elbowBack, pose.handBack, skin, 6 * scale);
+    segment(pose.elbowBack, pose.handBack, cos?.gloves ? accent : skin, 6 * scale);
     segment(pose.shoulderFront, pose.elbowFront, color, 9 * scale);
-    segment(pose.elbowFront, pose.handFront, skin, 7 * scale);
+    segment(pose.elbowFront, pose.handFront, cos?.gloves ? accent : skin, 7 * scale);
     joint(pose.shoulderBack, 4 * scale, accent);
     joint(pose.shoulderFront, 4 * scale, accent);
     joint(pose.elbowBack, 3 * scale, skin);
     joint(pose.elbowFront, 3 * scale, skin);
-    joint(pose.handBack, 4 * scale, accent);
-    joint(pose.handFront, 5 * scale, accent);
+    joint(pose.handBack, 4 * scale, cos?.gloves ? accent : skin);
+    joint(pose.handFront, 5 * scale, cos?.gloves ? accent : skin);
     joint(pose.kneeBack, 4 * scale, color);
     joint(pose.kneeFront, 4 * scale, color);
 
@@ -790,6 +827,9 @@ export class PixelClashScene extends Phaser.Scene {
       g.fillRect(headX + (facing > 0 ? 7 : -12) * scale, headY - 2 * scale, 5 * scale, 9 * scale);
     }
     g.fillStyle(0x211d2b, 1).fillRect(px(pose.head.x + 5), headY + 1, 3 * scale, 2 * scale);
+    if (cos?.mask) {
+      g.fillStyle(color, 1).fillRoundedRect(headX - 8 * scale, headY + 3 * scale, 16 * scale, 6 * scale, 2);
+    }
 
     if (fighter.attack && pose.phase === "active") {
       const point = getAttackPoint(fighter);

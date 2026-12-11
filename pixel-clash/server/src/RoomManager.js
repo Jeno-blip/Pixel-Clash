@@ -1,8 +1,8 @@
 import { randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
-import { CHARACTERS, createMatch, stepMatch } from "../../shared/combat.js";
+import { CHARACTERS, PRESET_COSMETICS, createMatch, stepMatch } from "../../shared/combat.js";
 
 const TOKEN_PATTERN = /^[a-zA-Z0-9._-]{16,80}$/;
-const CHARACTER_IDS = new Set(["blaze", "shadow", "titan"]);
+const CHARACTER_IDS = new Set(CHARACTERS.map((character) => character.id));
 const MATCH_FORMATS = new Set([1, 2, 3, 4, 5, 6]);
 const MAP_IDS = new Set(["neon-city", "ancient-temple", "volcanic-battleground", "frozen-kingdom", "shadow-fortress"]);
 const MATCH_MODES = new Set(["elimination", "team-deathmatch"]);
@@ -11,12 +11,12 @@ const MAX_SIMULATION_STEPS_PER_TICK = 6;
 const INPUT_FIELDS = new Set([
   "left", "right", "jump", "crouch", "block", "dash", "lightPunch", "heavyPunch",
   "kick", "heavyKick", "sweep", "jumpAttack", "dashAttack", "special", "secondarySpecial",
-  "ultimate", "spiritBlast", "shadowRush", "skyBreaker",
+  "ultimate", "spiritBlast", "shadowRush", "skyBreaker", "dropDown",
 ]);
 const EDGE_INPUTS = new Set([
   "jump", "dash", "lightPunch", "heavyPunch", "kick", "heavyKick", "sweep",
   "jumpAttack", "dashAttack", "special", "secondarySpecial", "ultimate", "spiritBlast",
-  "shadowRush", "skyBreaker",
+  "shadowRush", "skyBreaker", "dropDown",
 ]);
 
 function validToken(token) {
@@ -77,14 +77,21 @@ function sanitizeCosmetics(value = {}, characterId = "blaze") {
   if (!value || typeof value !== "object") value = {};
   const isColor = (color) => typeof color === "string" && /^#[\da-fA-F]{6}$/.test(color);
   const character = CHARACTERS.find((item) => item.id === characterId) ?? CHARACTERS[0];
+  const defaults = PRESET_COSMETICS[character.id] ?? PRESET_COSMETICS.blaze;
   return {
     primary: isColor(value.primary) ? value.primary : character.color,
     accent: isColor(value.accent) ? value.accent : character.accent,
-    skin: isColor(value.skin) ? value.skin : "#e6b287",
-    hair: isColor(value.hair) ? value.hair : "#292437",
-    hairStyle: ["short", "spiky", "long"].includes(value.hairStyle) ? value.hairStyle : "spiky",
-    headband: Boolean(value.headband),
-    height: [0.9, 1, 1.1].includes(value.height) ? value.height : 1,
+    skin: isColor(value.skin) ? value.skin : defaults.skin,
+    hair: isColor(value.hair) ? value.hair : defaults.hair,
+    hairStyle: ["short", "spiky", "long"].includes(value.hairStyle) ? value.hairStyle : defaults.hairStyle,
+    headband: value.headband === true,
+    height: [0.9, 1, 1.1].includes(value.height) ? value.height : defaults.height,
+    pants: isColor(value.pants) ? value.pants : defaults.pants,
+    shoes: isColor(value.shoes) ? value.shoes : defaults.shoes,
+    outfitStyle: ["classic", "jacket", "armor"].includes(value.outfitStyle) ? value.outfitStyle : defaults.outfitStyle,
+    pantsStyle: ["trousers", "shorts"].includes(value.pantsStyle) ? value.pantsStyle : defaults.pantsStyle,
+    mask: value.mask === true,
+    gloves: value.gloves === true,
   };
 }
 

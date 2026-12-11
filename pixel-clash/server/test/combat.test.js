@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createMatch, startAttack, stepMatch } from "../../shared/combat.js";
+import { createMatch, getAttackHitbox, startAttack, stepMatch } from "../../shared/combat.js";
 
 function advanceToPlatform(match, fighter, platformId, startInput = {}) {
   stepMatch(match, [startInput, {}], {}, 1 / 60);
@@ -26,6 +26,41 @@ test("shared combat waits for startup and applies each attack only once", () => 
   assert.equal(opponent.health, 94);
   stepMatch(match, {}, {}, 0.05);
   assert.equal(opponent.health, 94);
+});
+
+test("dead fighters cannot start skills or spend combat resources", () => {
+  const fighter = createMatch().fighters[0];
+  fighter.health = 0;
+  fighter.stamina = 12;
+  fighter.energy = 100;
+  fighter.ultimateEnergy = 100;
+
+  assert.equal(startAttack(fighter, "special"), false);
+  assert.equal(startAttack(fighter, "spiritBlast"), false);
+  assert.equal(fighter.attack, null);
+  assert.equal(fighter.stamina, 12);
+  assert.equal(fighter.energy, 100);
+});
+
+test("Volt, Viper, and Ryuen specials use distinct movement and hit effects", () => {
+  const volt = createMatch({ characterA: "volt" }).fighters[0];
+  assert.equal(startAttack(volt, "special"), true);
+  assert.ok(volt.dashTimer > 0);
+  assert.ok(volt.vx > volt.speed);
+
+  const viper = createMatch({ characterA: "viper" }).fighters[0];
+  assert.equal(startAttack(viper, "special"), true);
+  viper.attackElapsed = 0.25;
+  assert.equal(getAttackHitbox(viper).y, viper.y + 61);
+
+  const match = createMatch({ characterA: "ryuen" });
+  const [ryuen, target] = match.fighters;
+  ryuen.x = 300;
+  target.x = 344;
+  assert.equal(startAttack(ryuen, "special"), true);
+  stepMatch(match, {}, {}, 0.25);
+  assert.ok(target.vy < 0);
+  assert.ok(target.health < 100);
 });
 
 test("blocking and ultimate charge are resolved by shared combat rules", () => {
@@ -116,6 +151,32 @@ test("one-way platforms support landing, jumping through, and dropping through",
   assert.equal(fighter.grounded, true);
   assert.equal(fighter.currentPlatformId, null);
   assert.equal(fighter.y, match.world.ground - fighter.height);
+});
+
+test("dedicated drop key and crouch-plus-block drop through one-way platforms", () => {
+  const match = createMatch({
+    players: [
+      { seat: 0, name: "Platform Fighter", team: "red" },
+      { seat: 1, name: "Opponent", team: "blue" },
+    ],
+    format: 1,
+  });
+  const [fighter] = match.fighters;
+  const platform = match.platforms.find((entry) => entry.id === "lower-left");
+  for (const input of [{ dropDown: true }, { crouch: true, block: true }]) {
+    fighter.x = platform.x + 24;
+    fighter.y = platform.y - fighter.height;
+    fighter.vy = 0;
+    fighter.grounded = true;
+    fighter.currentPlatformId = platform.id;
+    fighter.dropThroughPlatformId = null;
+    fighter.previousInput = {};
+
+    stepMatch(match, [input, {}], {}, 1 / 60);
+
+    assert.equal(fighter.grounded, false);
+    assert.equal(fighter.dropThroughPlatformId, platform.id);
+  }
 });
 
 test("ground, middle, and upper platform routes are reachable with successive jumps", () => {
@@ -212,6 +273,37 @@ test("six-versus-six matches simulate twelve fighters in the configured world", 
     format: 6,
     durationSeconds: 60,
     matchMode: "team-deathmatch",
+  });
+
+  test("twelve-player combat remains bounded through a simulated twenty-minute skill match", () => {
+    const characters = ["ryuen", "blaze", "volt", "viper", "shadow", "titan"];
+    const players = Array.from({ length: 12 }, (_, seat) => ({
+      seat,
+      name: `Fighter ${seat + 1}`,
+      characterId: characters[seat % characters.length],
+      team: seat < 6 ? "red" : "blue",
+    }));
+    const match = createMatch({
+      players,
+      format: 6,
+      durationSeconds: 1_200,
+      matchMode: "team-deathmatch",
+    });
+    const inputs = Array.from({ length: 12 }, () => ({}));
+
+    for (let frame = 0; frame < 72_010 && match.status === "fight"; frame += 1) {
+      for (let seat = 0; seat < inputs.length; seat += 1) {
+        inputs[seat].special = frame % 240 === seat * 3;
+        inputs[seat].spiritBlast = frame % 360 === seat * 5;
+      }
+      stepMatch(match, inputs, {}, 1 / 60);
+      assert.ok(match.projectiles.length <= match.fighters.length);
+    }
+
+    assert.equal(match.status, "finished");
+    assert.ok(match.elapsed >= 1_200 && match.elapsed < 1_200.03);
+    assert.ok(match.audioEvents.length <= 64);
+    assert.equal(match.fighters.length, 12);
   });
 
   assert.equal(match.fighters.length, 12);

@@ -8,7 +8,9 @@ now lives in `web/`, with shared combat rules in `shared/` and a Socket.IO
 multiplayer service in `server/`.
 
 The browser build includes Adventure, Solo VS AI, Training, and online team
-arenas configurable from 1v1 through 6v6. Rooms support nicknames, team
+arenas configurable from 1v1 through 6v6. Choose from six original fighters
+(Blaze, Ryuen, Volt, Viper, Shadow, and Titan), or create and save up to eight
+custom visual looks locally. Rooms support nicknames, team
 selection, host-managed maps and match rules, optional passwords, private
 invites, quick match, reconnection grace, and team rematches. Online combat,
 energy, scoring, respawns, and one-way arena platforms are server-simulated;
@@ -17,6 +19,9 @@ Online camera framing adapts to team size, with Near/Normal/Wide zoom,
 Follow/Combat/Wide focus, off-screen teammate/enemy indicators, and a minimap
 that marks platforms and the current camera view. Jump over opponents with
 `W` plus `A`/`D`; press `S+W` while standing on a platform to drop through it.
+The default `X` drop key can be changed to `C` or Arrow Down in Settings;
+`S+Space` is also an alternative on a platform. Touch controls include a
+dedicated Drop button.
 Developers can toggle the diagnostics panel with `F3` and collision boxes
 with `F4`.
 

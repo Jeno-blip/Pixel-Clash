@@ -1,11 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { io, type Socket } from "socket.io-client";
-import { CHARACTERS } from "../../shared/combat.js";
+import { CHARACTERS, PRESET_COSMETICS } from "../../shared/combat.js";
 import { audioManager, DEFAULT_AUDIO_SETTINGS, type AudioSettings } from "./audio/AudioManager.js";
 
 const GameCanvas = lazy(() => import("./game/GameCanvas"));
 
-type View = "menu" | "lobby" | "customize" | "settings" | "game";
+type View = "menu" | "lobby" | "characterSelect" | "customize" | "controls" | "settings" | "game";
 type GameMode = "solo" | "adventure" | "training" | "online";
 type Cosmetics = {
   primary: string;
@@ -15,12 +15,22 @@ type Cosmetics = {
   hairStyle: "short" | "spiky" | "long";
   headband: boolean;
   height: number;
+  pants: string;
+  shoes: string;
+  outfitStyle: "classic" | "jacket" | "armor";
+  pantsStyle: "trousers" | "shorts";
+  mask: boolean;
+  gloves: boolean;
 };
+type SavedCharacter = { id: string; name: string; characterId: string; cosmetics: Cosmetics };
+type DropDownKey = "X" | "C" | "ARROWDOWN";
 type Profile = {
   playerToken: string;
   displayName: string;
   characterId: string;
   cosmetics: Cosmetics;
+  savedCharacters: SavedCharacter[];
+  dropDownKey: DropDownKey;
   xp: number;
   level: number;
   difficulty: "EASY" | "NORMAL" | "HARD";
@@ -61,17 +71,58 @@ type MatchState = { status: string; winner: number | null; fighters: any[]; time
 
 const PROFILE_KEY = "pixel-clash-browser-profile-v1";
 const ROOM_KEY = "pixel-clash-active-room-v1";
+const MAX_SAVED_CHARACTERS = 8;
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL?.trim()
   || (import.meta.env.DEV ? "http://localhost:3001" : "https://pixel-clash-vvr5.onrender.com");
-const DEFAULT_COSMETICS: Cosmetics = {
-  primary: "#44c2ef",
-  accent: "#ffad43",
-  skin: "#e6b287",
-  hair: "#292437",
-  hairStyle: "spiky",
-  headband: false,
-  height: 1,
-};
+
+function getPresetCosmetics(characterId: string): Cosmetics {
+  const preset = PRESET_COSMETICS[characterId as keyof typeof PRESET_COSMETICS] ?? PRESET_COSMETICS.blaze;
+  return {
+    ...preset,
+    hairStyle: preset.hairStyle === "short" || preset.hairStyle === "long" ? preset.hairStyle : "spiky",
+    outfitStyle: preset.outfitStyle === "jacket" || preset.outfitStyle === "armor" ? preset.outfitStyle : "classic",
+    pantsStyle: preset.pantsStyle === "shorts" ? "shorts" : "trousers",
+  };
+}
+
+const DEFAULT_COSMETICS: Cosmetics = getPresetCosmetics("blaze");
+
+function normalizeCosmetics(value: Partial<Cosmetics> | undefined, characterId: string): Cosmetics {
+  const defaults = getPresetCosmetics(characterId);
+  const isColor = (color: unknown): color is string => typeof color === "string" && /^#[\da-fA-F]{6}$/.test(color);
+  return {
+    primary: isColor(value?.primary) ? value.primary : defaults.primary,
+    accent: isColor(value?.accent) ? value.accent : defaults.accent,
+    skin: isColor(value?.skin) ? value.skin : defaults.skin,
+    hair: isColor(value?.hair) ? value.hair : defaults.hair,
+    hairStyle: value?.hairStyle === "short" || value?.hairStyle === "long" || value?.hairStyle === "spiky"
+      ? value.hairStyle
+      : defaults.hairStyle,
+    headband: typeof value?.headband === "boolean" ? value.headband : defaults.headband,
+    height: value?.height === 0.9 || value?.height === 1 || value?.height === 1.1 ? value.height : defaults.height,
+    pants: isColor(value?.pants) ? value.pants : defaults.pants,
+    shoes: isColor(value?.shoes) ? value.shoes : defaults.shoes,
+    outfitStyle: value?.outfitStyle === "classic" || value?.outfitStyle === "jacket" || value?.outfitStyle === "armor"
+      ? value.outfitStyle
+      : defaults.outfitStyle,
+    pantsStyle: value?.pantsStyle === "trousers" || value?.pantsStyle === "shorts" ? value.pantsStyle : defaults.pantsStyle,
+    mask: typeof value?.mask === "boolean" ? value.mask : defaults.mask,
+    gloves: typeof value?.gloves === "boolean" ? value.gloves : defaults.gloves,
+  };
+}
+
+function normalizeSavedCharacters(value: unknown): SavedCharacter[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, MAX_SAVED_CHARACTERS).flatMap((entry): SavedCharacter[] => {
+    if (!entry || typeof entry !== "object") return [];
+    const saved = entry as Partial<SavedCharacter>;
+    if (typeof saved.id !== "string" || typeof saved.name !== "string" ||
+        typeof saved.characterId !== "string" || !CHARACTERS.some((character) => character.id === saved.characterId)) return [];
+    const name = saved.name.trim().slice(0, 24);
+    if (!name) return [];
+    return [{ id: saved.id.slice(0, 80), name, characterId: saved.characterId, cosmetics: normalizeCosmetics(saved.cosmetics, saved.characterId) }];
+  });
+}
 
 function createToken() {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
@@ -84,6 +135,8 @@ function loadProfile(): Profile {
     displayName: "",
     characterId: "blaze",
     cosmetics: DEFAULT_COSMETICS,
+    savedCharacters: [],
+    dropDownKey: "X",
     xp: 0,
     level: 1,
     difficulty: "NORMAL",
@@ -96,14 +149,18 @@ function loadProfile(): Profile {
     const stored = localStorage.getItem(PROFILE_KEY);
     if (!stored) return fallback;
     const parsed = JSON.parse(stored);
+    const characterId = CHARACTERS.some((character) => character.id === parsed.characterId) ? parsed.characterId : fallback.characterId;
     return {
       ...fallback,
       ...parsed,
+      characterId,
       playerToken: typeof parsed.playerToken === "string" ? parsed.playerToken : fallback.playerToken,
       displayName: typeof parsed.displayName === "string" && /^[a-zA-Z0-9 _.-]{3,16}$/.test(parsed.displayName.trim())
         ? parsed.displayName.trim()
         : "",
-      cosmetics: { ...DEFAULT_COSMETICS, ...parsed.cosmetics },
+      cosmetics: normalizeCosmetics(parsed.cosmetics, characterId),
+      savedCharacters: normalizeSavedCharacters(parsed.savedCharacters),
+      dropDownKey: ["X", "C", "ARROWDOWN"].includes(parsed.dropDownKey) ? parsed.dropDownKey : fallback.dropDownKey,
       audioSettings: Object.fromEntries(
         Object.entries(DEFAULT_AUDIO_SETTINGS).map(([key, fallbackValue]) => {
           const value = parsed.audioSettings?.[key];
@@ -157,6 +214,10 @@ function App() {
   const [gameKey, setGameKey] = useState(0);
   const [gameResult, setGameResult] = useState<number | null | undefined>(undefined);
   const [returnAfterCustomize, setReturnAfterCustomize] = useState<View>("menu");
+  const [selectedCharacterId, setSelectedCharacterId] = useState(profile.characterId);
+  const [creatorName, setCreatorName] = useState("My Fighter");
+  const [selectedSavedId, setSelectedSavedId] = useState("");
+  const [creatorMessage, setCreatorMessage] = useState("");
   const [audioEnabled, setAudioEnabled] = useState(false);
 
   useEffect(() => {
@@ -377,18 +438,75 @@ function App() {
   const changeRoomSettings = (settings: object) => sendRoomAction("room:settings", settings);
 
   const changeOnlineCharacter = (characterId: string) => {
-    patchProfile({ characterId });
     const character = CHARACTERS.find((fighter) => fighter.id === characterId);
-    if (character) patchCosmetics({ primary: character.color, accent: character.accent });
+    if (!character) return;
+    const cosmetics = getPresetCosmetics(character.id);
+    patchProfile({ characterId, cosmetics });
     sendRoomAction("room:character", {
       characterId,
-      cosmetics: { ...profile.cosmetics, ...(character ? { primary: character.color, accent: character.accent } : {}) },
+      cosmetics,
     });
   };
 
   const goCustomize = (returnPage: View) => {
     setReturnAfterCustomize(returnPage);
+    setCreatorMessage("");
     setPage("customize");
+  };
+
+  const selectCharacter = (characterId: string) => {
+    setSelectedCharacterId(characterId);
+  };
+
+  const confirmCharacterSelection = () => {
+    const character = CHARACTERS.find((fighter) => fighter.id === selectedCharacterId);
+    if (!character) return;
+    patchProfile({ characterId: character.id, cosmetics: getPresetCosmetics(character.id) });
+    setPage("menu");
+  };
+
+  const saveCustomCharacter = () => {
+    const name = creatorName.trim().slice(0, 24);
+    if (!name) {
+      setCreatorMessage("Enter a name before saving this fighter.");
+      return;
+    }
+    if (!selectedSavedId && profile.savedCharacters.length >= MAX_SAVED_CHARACTERS) {
+      setCreatorMessage(`You can save up to ${MAX_SAVED_CHARACTERS} fighters. Delete one to make room.`);
+      return;
+    }
+    const saved: SavedCharacter = {
+      id: selectedSavedId || createToken(),
+      name,
+      characterId: profile.characterId,
+      cosmetics: { ...profile.cosmetics },
+    };
+    patchProfile({
+      savedCharacters: [
+        ...profile.savedCharacters.filter((entry) => entry.id !== saved.id),
+        saved,
+      ],
+    });
+    setSelectedSavedId(saved.id);
+    setCreatorName(name);
+    setCreatorMessage("Fighter saved on this device. Appearance has no effect on combat stats.");
+  };
+
+  const loadCustomCharacter = (id: string) => {
+    const saved = profile.savedCharacters.find((entry) => entry.id === id);
+    if (!saved) return;
+    setSelectedSavedId(saved.id);
+    setCreatorName(saved.name);
+    setCreatorMessage("");
+    patchProfile({ characterId: saved.characterId, cosmetics: { ...saved.cosmetics } });
+  };
+
+  const deleteCustomCharacter = () => {
+    if (!selectedSavedId) return;
+    patchProfile({ savedCharacters: profile.savedCharacters.filter((entry) => entry.id !== selectedSavedId) });
+    setSelectedSavedId("");
+    setCreatorName("My Fighter");
+    setCreatorMessage("Saved fighter deleted from this device.");
   };
 
   const startLocalGame = (mode: Exclude<GameMode, "online">) => {
@@ -517,12 +635,59 @@ function App() {
             <MenuButton title="ONLINE MULTIPLAYER" detail="Invite a friend or quick match" icon="03" onClick={enterMultiplayer} />
             <MenuButton title="PRIVATE ROOM" detail="Create or join by room code" icon="04" onClick={enterMultiplayer} />
             <MenuButton title="TRAINING" detail="Practice attacks and movement" icon="05" onClick={() => startLocalGame("training")} />
+            <MenuButton title="CHARACTER SELECT" detail="Preview and choose your fighter" icon="06" onClick={() => {
+              setSelectedCharacterId(profile.characterId);
+              setPage("characterSelect");
+            }} />
+            <MenuButton title="CREATE CHARACTER" detail="Build and save a custom look" icon="07" onClick={() => goCustomize("menu")} />
+            <MenuButton title="CONTROLS & SKILLS" detail="View keyboard, touch and combat moves" icon="08" onClick={() => setPage("controls")} />
             <div className="menu-footer">
-              <button onClick={() => goCustomize("menu")}>CUSTOMIZE / SELECT FIGHTER</button>
+              <button onClick={() => goCustomize("menu")}>FIGHTER LAB</button>
               <button onClick={() => setPage("settings")}>SETTINGS</button>
             </div>
             <div className="offline-note"><span className="status-dot" /> SOLO MODES WORK OFFLINE</div>
           </div>
+        </section>
+      )}
+
+      {page === "characterSelect" && (
+        <section className="content-card character-select-screen">
+          <div className="section-label">FIGHTER ROSTER · {CHARACTERS.length} ORIGINAL FIGHTERS</div>
+          <h2>CHOOSE YOUR FIGHTER</h2>
+          <p className="muted">Every preset has a distinct style and special move. Custom looks never change combat stats.</p>
+          <div className="character-select-layout">
+            <div className="fighter-roster">
+              {CHARACTERS.map((fighter) => (
+                <button
+                  className={`fighter-choice ${selectedCharacterId === fighter.id ? "selected" : ""}`}
+                  key={fighter.id}
+                  onClick={() => selectCharacter(fighter.id)}
+                  aria-pressed={selectedCharacterId === fighter.id}
+                >
+                  <FighterPortrait characterId={fighter.id} cosmetics={getPresetCosmetics(fighter.id)} compact />
+                  <span><b>{fighter.name}</b><small>{fighter.style}</small></span>
+                  <i>{selectedCharacterId === fighter.id ? "SELECTED" : "VIEW"}</i>
+                </button>
+              ))}
+            </div>
+            {(() => {
+              const character = CHARACTERS.find((fighter) => fighter.id === selectedCharacterId) ?? CHARACTERS[0];
+              return (
+                <div className="fighter-details">
+                  <div className="preview-stage"><FighterPortrait characterId={character.id} cosmetics={getPresetCosmetics(character.id)} large /></div>
+                  <div className="fighter-detail-heading"><span className="eyebrow">{character.style.toUpperCase()}</span><h3>{character.name}</h3></div>
+                  <div className="fighter-detail-stats">
+                    <span><b>SPEED</b><strong>{character.speed}</strong></span>
+                    <span><b>POWER</b><strong>{character.damage > 0 ? `+${character.damage}` : character.damage}</strong></span>
+                    <span><b>GUARD</b><strong>{Math.round(character.defense * 100)}%</strong></span>
+                  </div>
+                  <p className="special-callout"><span>SPECIAL MOVE</span><b>{character.special}</b></p>
+                  <button className="primary-button" onClick={confirmCharacterSelection}>CONFIRM FIGHTER</button>
+                </div>
+              );
+            })()}
+          </div>
+          <button className="back-button" onClick={() => setPage("menu")}>← BACK TO MAIN MENU</button>
         </section>
       )}
 
@@ -697,51 +862,80 @@ function App() {
 
       {page === "customize" && (
         <section className="content-card customize-screen">
-          <div className="section-label">FIGHTER LAB</div>
-          <h2>BUILD YOUR LOOK</h2>
-          <p className="muted">Cosmetics are visual only and never change combat stats.</p>
+          <div className="section-label">FIGHTER LAB · {profile.savedCharacters.length}/{MAX_SAVED_CHARACTERS} SAVED</div>
+          <h2>CREATE YOUR FIGHTER</h2>
+          <p className="muted">Change the visual layers, save multiple fighters on this device, and bring your look to the lobby. Cosmetics never change combat stats.</p>
           <div className="customize-grid">
-            <div className="preview-stage"><FighterPortrait characterId={profile.characterId} cosmetics={profile.cosmetics} large /></div>
+            <div className="preview-stage"><FighterPortrait characterId={profile.characterId} cosmetics={profile.cosmetics} displayName={creatorName.trim() || "CUSTOM FIGHTER"} large /></div>
             <div className="customize-controls">
+              <label className="field-label">CUSTOM FIGHTER NAME
+                <input value={creatorName} maxLength={24} onChange={(event) => setCreatorName(event.target.value)} />
+              </label>
               <label className="field-label">FIGHTER
                 <select value={profile.characterId} onChange={(event) => {
                   const character = CHARACTERS.find((item) => item.id === event.target.value)!;
-                  patchProfile({ characterId: character.id });
-                  patchCosmetics({ primary: character.color, accent: character.accent });
+                  patchProfile({ characterId: character.id, cosmetics: getPresetCosmetics(character.id) });
                 }}>
                   {CHARACTERS.map((fighter) => <option value={fighter.id} key={fighter.id}>{fighter.name} — {fighter.style}</option>)}
                 </select>
               </label>
               <div className="color-grid">
                 <ColorField label="OUTFIT" value={profile.cosmetics.primary} onChange={(primary) => patchCosmetics({ primary })} />
-                <ColorField label="TRIM" value={profile.cosmetics.accent} onChange={(accent) => patchCosmetics({ accent })} />
+                <ColorField label="TRIM / GLOVES" value={profile.cosmetics.accent} onChange={(accent) => patchCosmetics({ accent })} />
                 <ColorField label="SKIN" value={profile.cosmetics.skin} onChange={(skin) => patchCosmetics({ skin })} />
                 <ColorField label="HAIR" value={profile.cosmetics.hair} onChange={(hair) => patchCosmetics({ hair })} />
+                <ColorField label="PANTS" value={profile.cosmetics.pants} onChange={(pants) => patchCosmetics({ pants })} />
+                <ColorField label="SHOES" value={profile.cosmetics.shoes} onChange={(shoes) => patchCosmetics({ shoes })} />
               </div>
-              <label className="field-label">HAIRSTYLE
+              <div className="creator-select-grid">
+                <label className="field-label">HAIRSTYLE
                 <select value={profile.cosmetics.hairStyle} onChange={(event) => patchCosmetics({ hairStyle: event.target.value as Cosmetics["hairStyle"] })}>
                   <option value="spiky">Spiked</option><option value="short">Short</option><option value="long">Long</option>
                 </select>
-              </label>
-              <label className="field-label">HEIGHT PRESET
+                </label>
+                <label className="field-label">OUTFIT CUT
+                  <select value={profile.cosmetics.outfitStyle} onChange={(event) => patchCosmetics({ outfitStyle: event.target.value as Cosmetics["outfitStyle"] })}>
+                    <option value="classic">Classic</option><option value="jacket">Jacket</option><option value="armor">Armor</option>
+                  </select>
+                </label>
+                <label className="field-label">PANTS
+                  <select value={profile.cosmetics.pantsStyle} onChange={(event) => patchCosmetics({ pantsStyle: event.target.value as Cosmetics["pantsStyle"] })}>
+                    <option value="trousers">Trousers</option><option value="shorts">Shorts</option>
+                  </select>
+                </label>
+                <label className="field-label">HEIGHT PRESET
                 <select value={profile.cosmetics.height} onChange={(event) => patchCosmetics({ height: Number(event.target.value) })}>
                   <option value={0.9}>Compact</option><option value={1}>Standard</option><option value={1.1}>Tall</option>
                 </select>
-              </label>
+                </label>
+              </div>
               <label className="check-field"><input type="checkbox" checked={profile.cosmetics.headband} onChange={(event) => patchCosmetics({ headband: event.target.checked })} /> HEADBAND</label>
+              <label className="check-field"><input type="checkbox" checked={profile.cosmetics.mask} onChange={(event) => patchCosmetics({ mask: event.target.checked })} /> FACE MASK</label>
+              <label className="check-field"><input type="checkbox" checked={profile.cosmetics.gloves} onChange={(event) => patchCosmetics({ gloves: event.target.checked })} /> GLOVES</label>
+              <label className="field-label">LOAD SAVED FIGHTER
+                <select value={selectedSavedId} onChange={(event) => loadCustomCharacter(event.target.value)}>
+                  <option value="">Choose a saved fighter</option>
+                  {profile.savedCharacters.map((saved) => <option value={saved.id} key={saved.id}>{saved.name} · {saved.characterId.toUpperCase()}</option>)}
+                </select>
+              </label>
               <div className="lobby-actions">
-                <button className="secondary-button" onClick={() => patchProfile({ cosmetics: { ...DEFAULT_COSMETICS } })}>RESET LOOK</button>
-                <button className="secondary-button" onClick={() => patchProfile(loadProfile())}>LOAD SAVED</button>
+                <button className="secondary-button" onClick={() => patchProfile({ cosmetics: getPresetCosmetics(profile.characterId) })}>RESET LOOK</button>
                 <button className="secondary-button" onClick={() => patchCosmetics({
                   primary: `#${Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, "0")}`,
                   accent: `#${Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, "0")}`,
                   hairStyle: ["short", "spiky", "long"][Math.floor(Math.random() * 3)] as Cosmetics["hairStyle"],
+                  outfitStyle: ["classic", "jacket", "armor"][Math.floor(Math.random() * 3)] as Cosmetics["outfitStyle"],
                 })}>RANDOMIZE</button>
+                <button className="secondary-button" disabled={!selectedSavedId} onClick={deleteCustomCharacter}>DELETE SAVED</button>
               </div>
+              {creatorMessage && <p className="notice-message" role="status">{creatorMessage}</p>}
+              <button className="primary-button" onClick={saveCustomCharacter}>
+                {selectedSavedId ? "UPDATE SAVED FIGHTER" : "SAVE CUSTOM FIGHTER"}
+              </button>
               <button className="primary-button" onClick={() => {
                 if (returnAfterCustomize === "lobby" && room) sendRoomAction("room:character", { characterId: profile.characterId, cosmetics: profile.cosmetics });
                 setPage(returnAfterCustomize);
-              }}>SAVE LOOK</button>
+              }}>USE LOOK {returnAfterCustomize === "lobby" ? "IN LOBBY" : "AND RETURN"}</button>
             </div>
           </div>
           <button className="back-button" onClick={() => setPage(returnAfterCustomize)}>← BACK</button>
@@ -762,6 +956,12 @@ function App() {
               <option>EASY</option><option>NORMAL</option><option>HARD</option>
             </select>
           </label>
+          <label className="field-label">DROP DOWN KEY
+            <select value={profile.dropDownKey} onChange={(event) => patchProfile({ dropDownKey: event.target.value as DropDownKey })}>
+              <option value="X">X</option><option value="C">C</option><option value="ARROWDOWN">ARROW DOWN</option>
+            </select>
+          </label>
+          <p className="muted">Use this key while standing on a platform to drop through it. S+W and S+Space also work as alternatives.</p>
           <div className="section-label">AUDIO MIX</div>
           {([
             ["masterVolume", "MASTER"],
@@ -809,7 +1009,23 @@ function App() {
               <option value="follow">FOLLOW ME</option><option value="combat">COMBAT FOCUS</option><option value="wide">WIDE ARENA</option>
             </select>
           </label>
-          <p className="muted">Keyboard: A/D move · W jump · S+W drop through platforms · J/K/L attack · Space block · U/I abilities · F3 debug · F4 colliders.</p>
+          <p className="muted">Keyboard: A/D move · W jump · S+W drop through platforms · {profile.dropDownKey === "ARROWDOWN" ? "Arrow Down" : profile.dropDownKey} drop key · Space block · J/K/L attack · U/I abilities · F3 debug · F4 colliders.</p>
+          <button className="back-button" onClick={() => setPage("menu")}>← BACK TO MAIN MENU</button>
+        </section>
+      )}
+
+      {page === "controls" && (
+        <section className="content-card controls-screen">
+          <div className="section-label">FIGHTER FIELD GUIDE</div>
+          <h2>CONTROLS & SKILLS</h2>
+          <p className="muted">Move, defend and chain attacks. Keyboard and touch inputs use the same combat rules in local and online matches.</p>
+          <div className="controls-grid">
+            <article className="controls-card"><span className="eyebrow">MOVEMENT</span><h3>Move with intent</h3><p><kbd>A</kbd> / <kbd>D</kbd> move · <kbd>W</kbd> jump · <kbd>SHIFT</kbd> dash · <kbd>S</kbd> crouch.</p><p><kbd>{profile.dropDownKey === "ARROWDOWN" ? "↓" : profile.dropDownKey}</kbd> drops through a platform. <kbd>S</kbd>+<kbd>W</kbd> and <kbd>S</kbd>+<kbd>SPACE</kbd> are alternatives.</p></article>
+            <article className="controls-card"><span className="eyebrow">DEFENSE</span><h3>Read the opponent</h3><p>Hold <kbd>SPACE</kbd> to block. Face incoming attacks to reduce damage. Crouch with <kbd>S</kbd> to shorten your hurtbox.</p></article>
+            <article className="controls-card"><span className="eyebrow">ATTACKS</span><h3>Build a combo</h3><p><kbd>J</kbd> quick punch · <kbd>K</kbd> heavy punch · <kbd>L</kbd> kick · <kbd>SHIFT</kbd> with attacks for variants.</p><p><kbd>J</kbd>, <kbd>J</kbd>, <kbd>K</kbd> Dragon Strike · <kbd>K</kbd>, <kbd>K</kbd>, <kbd>U</kbd> Lightning Kick.</p></article>
+            <article className="controls-card"><span className="eyebrow">SPECIALS</span><h3>Spend your energy</h3><p><kbd>U</kbd> fighter special · <kbd>P</kbd> secondary skill · <kbd>O</kbd> Spirit Blast · <kbd>I</kbd> ultimate.</p><p><kbd>SHIFT</kbd>+<kbd>J</kbd>+<kbd>K</kbd> Shadow Rush · <kbd>S</kbd>+<kbd>J</kbd>+<kbd>U</kbd> Sky Breaker.</p></article>
+          </div>
+          <p className="muted">On phones and tablets, use the on-screen movement, guard, attack and skill buttons. F3 toggles diagnostics and F4 toggles collision boxes.</p>
           <button className="back-button" onClick={() => setPage("menu")}>← BACK TO MAIN MENU</button>
         </section>
       )}
@@ -831,6 +1047,7 @@ function App() {
               mode={gameMode}
               characterId={profile.characterId}
               cosmetics={profile.cosmetics}
+              dropDownKey={profile.dropDownKey}
               stage={stage}
               socket={gameMode === "online" ? socket : null}
               initialMatch={gameMode === "online" ? matchState : null}
@@ -894,26 +1111,36 @@ function ColorField({ label, value, onChange }: { label: string; value: string; 
   return <label className="color-field"><span>{label}</span><input type="color" value={value} onChange={(event) => onChange(event.target.value)} /></label>;
 }
 
-function FighterPortrait({ characterId, cosmetics, compact = false, large = false }: { characterId: string; cosmetics: Cosmetics; compact?: boolean; large?: boolean }) {
+function FighterPortrait({ characterId, cosmetics, compact = false, large = false, displayName }: {
+  characterId: string;
+  cosmetics: Cosmetics;
+  compact?: boolean;
+  large?: boolean;
+  displayName?: string;
+}) {
   const character = CHARACTERS.find((item) => item.id === characterId) ?? CHARACTERS[0];
   return (
     <div className={`fighter-portrait ${compact ? "compact" : ""} ${large ? "large" : ""}`}>
       <div className="portrait-aura" style={{ background: `radial-gradient(ellipse, ${cosmetics.accent}55, transparent 70%)` }} />
       <div className="portrait-sprite" style={{ transform: `scaleY(${cosmetics.height})` }}>
         <div className="portrait-shadow" />
-        <div className="portrait-leg leg-left" style={{ background: "#282d40" }} />
-        <div className="portrait-leg leg-right" style={{ background: "#282d40" }} />
-        <div className="portrait-body" style={{ background: cosmetics.primary }}>
+        <div className={`portrait-leg leg-left ${cosmetics.pantsStyle}`} style={{ background: cosmetics.pants }} />
+        <div className={`portrait-leg leg-right ${cosmetics.pantsStyle}`} style={{ background: cosmetics.pants }} />
+        <div className="portrait-shoe shoe-left" style={{ background: cosmetics.shoes }} />
+        <div className="portrait-shoe shoe-right" style={{ background: cosmetics.shoes }} />
+        <div className={`portrait-body ${cosmetics.outfitStyle}`} style={{ background: cosmetics.primary }}>
           <div className="portrait-belt" style={{ background: cosmetics.accent }} />
         </div>
         <div className="portrait-arm arm-left" style={{ background: cosmetics.primary }} />
         <div className="portrait-arm arm-right" style={{ background: cosmetics.primary }} />
+        {cosmetics.gloves && <><div className="portrait-glove glove-left" style={{ background: cosmetics.accent }} /><div className="portrait-glove glove-right" style={{ background: cosmetics.accent }} /></>}
         <div className="portrait-face" style={{ background: cosmetics.skin }}>
           <div className={`portrait-hair ${cosmetics.hairStyle}`} style={{ background: cosmetics.hair }} />
           {cosmetics.headband && <div className="portrait-headband" style={{ background: cosmetics.accent }} />}
+          {cosmetics.mask && <div className="portrait-mask" style={{ background: cosmetics.primary }} />}
         </div>
       </div>
-      {!compact && <div className="portrait-caption"><b>{character.name}</b><span>{character.special}</span></div>}
+      {!compact && <div className="portrait-caption"><b>{displayName || character.name}</b><span>{character.special}</span></div>}
     </div>
   );
 }

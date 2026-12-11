@@ -12,6 +12,12 @@ type Cosmetics = {
   hairStyle: "short" | "spiky" | "long";
   headband: boolean;
   height: number;
+  pants: string;
+  shoes: string;
+  outfitStyle: "classic" | "jacket" | "armor";
+  pantsStyle: "trousers" | "shorts";
+  mask: boolean;
+  gloves: boolean;
 };
 type GameProfile = {
   quality: "LOW" | "MEDIUM" | "HIGH";
@@ -19,13 +25,15 @@ type GameProfile = {
   cameraZoom: "near" | "normal" | "wide";
   cameraMode: "follow" | "combat" | "wide";
 };
+type DropDownKey = "X" | "C" | "ARROWDOWN";
 
 export default function GameCanvas({
-  mode, characterId, cosmetics, stage, socket, initialMatch, seat, quality, difficulty, cameraZoom, cameraMode, onResult,
+  mode, characterId, cosmetics, dropDownKey, stage, socket, initialMatch, seat, quality, difficulty, cameraZoom, cameraMode, onResult,
 }: {
   mode: GameMode;
   characterId: string;
   cosmetics: Cosmetics;
+  dropDownKey: DropDownKey;
   stage: number;
   socket: Socket | null;
   initialMatch: any;
@@ -44,7 +52,7 @@ export default function GameCanvas({
   useEffect(() => {
     if (!parent.current) return;
     const scene = new PixelClashScene({
-      mode, characterId, cosmetics, stage, socket, initialMatch, seat: seat ?? 0, quality, difficulty,
+      mode, characterId, cosmetics, dropDownKey, stage, socket, initialMatch, seat: seat ?? 0, quality, difficulty,
       cameraZoom, cameraMode, onResult: (winner) => callbackRef.current(winner),
     });
     sceneRef.current = scene;
@@ -64,7 +72,7 @@ export default function GameCanvas({
       sceneRef.current = null;
       game.destroy(true);
     };
-  }, [mode, characterId, JSON.stringify(cosmetics), stage, socket, seat, quality, difficulty, cameraZoom, cameraMode]);
+  }, [mode, characterId, JSON.stringify(cosmetics), dropDownKey, stage, socket, seat, quality, difficulty, cameraZoom, cameraMode]);
 
   const touch = (key: string, value: boolean) => sceneRef.current?.setTouchInput(key, value);
   const touchButton = (label: string, key: string, action = key) => (
@@ -85,7 +93,7 @@ export default function GameCanvas({
           {touchButton("J", "punch", "lightPunch")}{touchButton("K", "heavy", "heavyPunch")}
         </div>
         <div className="touch-cluster">
-          {touchButton("W", "jump")}{touchButton("GUARD", "block")}
+          {touchButton("W", "jump")}{touchButton("DROP", "dropDown")}{touchButton("GUARD", "block")}
           {touchButton("KICK", "kick")}{touchButton("U", "special")}
         </div>
         <div className="touch-skills">

@@ -45,6 +45,35 @@ test("private rooms admit two players and reject a third", () => {
   assert.equal(manager.snapshot(manager.rooms.get("PX-72841")).players.length, 2);
 });
 
+test("new fighters and validated cosmetic layers are synchronized through room data", () => {
+  const manager = new RoomManager(new FakeIo(), { codeGenerator: () => "PX-73737" });
+  const host = fakeSocket("custom-host");
+  assert.equal(manager.create(host, {
+    token: "custom-player-token-01",
+    name: "Custom Player",
+    characterId: "volt",
+    cosmetics: {
+      primary: "#abcdef",
+      pants: "#123456",
+      shoes: "#654321",
+      outfitStyle: "armor",
+      pantsStyle: "shorts",
+      mask: true,
+      gloves: true,
+      skin: "not-a-color",
+    },
+  }).ok, true);
+
+  const player = manager.rooms.get("PX-73737").players[0];
+  assert.equal(player.characterId, "volt");
+  assert.equal(player.cosmetics.primary, "#abcdef");
+  assert.equal(player.cosmetics.pants, "#123456");
+  assert.equal(player.cosmetics.outfitStyle, "armor");
+  assert.equal(player.cosmetics.pantsStyle, "shorts");
+  assert.equal(player.cosmetics.mask, true);
+  assert.equal(player.cosmetics.skin, "#e4b993");
+});
+
 test("six-versus-six rooms balance twelve players and enforce capacity", () => {
   let now = 1_000;
   const manager = new RoomManager(new FakeIo(), { now: () => now, codeGenerator: () => "PX-81818" });
@@ -173,10 +202,12 @@ test("countdown starts only after both players are ready; inputs are validated",
     left: false, right: true, jump: false, crouch: false, block: false, dash: false,
     lightPunch: false, heavyPunch: false, kick: false, heavyKick: false, sweep: false,
     jumpAttack: false, dashAttack: false, special: false, secondarySpecial: true,
-    ultimate: false, spiritBlast: false, shadowRush: false, skyBreaker: false,
+    ultimate: false, spiritBlast: false, shadowRush: false, skyBreaker: false, dropDown: false,
   };
   assert.equal(manager.setInput(first, completeClientInput).ok, true);
   assert.equal(manager.rooms.get("PX-12345").players[0].pendingActions.has("secondarySpecial"), true);
+  assert.equal(manager.setInput(first, { dropDown: true }).ok, true);
+  assert.equal(manager.rooms.get("PX-12345").players[0].pendingActions.has("dropDown"), true);
 });
 
 test("brief attack input pulses survive until the next authoritative tick", () => {
