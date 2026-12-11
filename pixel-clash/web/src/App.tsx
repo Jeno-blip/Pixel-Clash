@@ -606,7 +606,10 @@ function App() {
       <header className="topbar">
         <button className="brand" onClick={goHome} aria-label="Pixel Clash home">
           <span className="brand-mark">PX</span>
-          <span>PIXEL <b>CLASH</b></span>
+          <span className="brand-copy">
+            <span>PIXEL <b>CLASH</b></span>
+            <small>POWER BY: ORACORE TEAM</small>
+          </span>
         </button>
         <div className="topbar-right">
           <span className="profile-chip">{profile.displayName || "PLAYER"} · {profile.characterId.toUpperCase()} · LV {profile.level}</span>
