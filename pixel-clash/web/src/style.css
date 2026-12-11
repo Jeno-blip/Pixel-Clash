@@ -125,12 +125,22 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .mode-card small { color: var(--muted); font-size: 11px; line-height: 1.5; }
 .join-card input, .field-label select, .field-label input:not([type="range"]) { width: 100%; min-height: 40px; background: #0e1522; color: #e8e8e3; border: 1px solid var(--border); padding: 9px 11px; outline: none; }
 .join-card input:focus, .field-label select:focus { border-color: var(--cyan); }
+.room-creation { margin: 24px 0; }
+.create-room-settings, .room-settings-panel { padding: 18px; border: 1px solid var(--border); background: rgba(10,15,24,.42); }
+.room-settings-panel { margin: 18px 0; }
+.arena-room-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+.create-room-settings > .eyebrow, .room-settings-panel > .eyebrow { display: block; margin-bottom: 12px; color: var(--cyan); }
+.room-heading { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin: 18px 0; }
+.room-heading h3 { margin: 7px 0 0; color: var(--gold); font-size: 21px; }
+.room-map { color: var(--muted); font: 9px "DM Mono", monospace; text-align: right; }
 .small-button { padding: 9px 11px; color: #d3e2ea; }
 .room-panel { margin: 20px 0; }
 .room-code-block { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; border: 1px solid var(--border); padding: 18px; background: rgba(10,15,24,.5); }
 .room-code-block strong { color: var(--gold); letter-spacing: .12em; font: 24px "DM Mono", monospace; }
 .lobby-players { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 15px 0; }
 .lobby-player, .waiting-player { min-height: 87px; display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--border); background: rgba(35,47,67,.4); }
+.lobby-player.team-red { border-left: 2px solid #f27773; }
+.lobby-player.team-blue { border-left: 2px solid #6abce9; }
 .lobby-player > div:nth-child(2) { display: flex; flex-direction: column; gap: 6px; flex: 1; }
 .lobby-player span, .lobby-player strong { font: 9px "DM Mono", monospace; color: var(--muted); }
 .lobby-player .ready-word { color: #92dfb2; }
@@ -152,6 +162,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .color-field { min-height: 58px; display: flex; justify-content: space-between; align-items: center; padding: 9px 12px; border: 1px solid var(--border); color: var(--muted); font: 10px "DM Mono", monospace; }
 .color-field input { border: 0; width: 41px; height: 30px; background: none; cursor: pointer; }
 .check-field { display: flex; gap: 10px; align-items: center; color: #c6d1de; font: 10px "DM Mono", monospace; margin: 8px 0; }
+.check-field input { accent-color: var(--cyan); }
 .range-label { display: grid; grid-template-columns: 1fr 50px; align-items: center; }
 .range-label input { grid-column: 1 / -1; width: 100%; accent-color: var(--cyan); }
 .settings-screen { max-width: 620px; }
@@ -167,7 +178,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .touch-controls { position: absolute; inset: auto 14px 12px; display: none; justify-content: space-between; pointer-events: none; }
 .touch-cluster { display: flex; gap: 6px; pointer-events: auto; }
 .touch-cluster button { min-width: 43px; height: 43px; border: 1px solid rgba(255,255,255,.28); background: rgba(16,23,36,.7); color: white; font: 10px "DM Mono", monospace; touch-action: none; }
+.touch-skills { display: none; position: absolute; left: 50%; bottom: 52px; transform: translateX(-50%); gap: 5px; pointer-events: none; }
+.touch-skills button { min-width: 48px; height: 34px; border: 1px solid rgba(255,255,255,.28); background: rgba(16,23,36,.78); color: #ffe18a; font: 8px "DM Mono", monospace; touch-action: none; pointer-events: auto; }
 .game-overlay { position: absolute; inset: 45px 0 0; display: grid; place-items: center; background: rgba(5,9,16,.48); z-index: 12; }
+.nickname-overlay { position: fixed; inset: 0; z-index: 30; background: rgba(5,9,16,.82); }
+.nickname-card { width: min(440px, calc(100% - 28px)); }
+.nickname-card h2 { color: var(--gold); }
 .result-card { min-width: min(360px, calc(100% - 30px)); padding: 28px; text-align: center; background: rgba(19,27,42,.97); border: 1px solid rgba(102,216,238,.4); box-shadow: 0 12px 80px rgba(0,0,0,.55); }
 .result-card h2 { margin: 10px 0; color: var(--gold); font-size: 30px; }
 .result-card p { color: var(--muted); font-size: 12px; margin-bottom: 22px; }
@@ -191,6 +207,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   .menu-panel { padding: 0; }
   .menu-item { padding: 11px; margin: 3px 0; }
   .matchmaking-grid, .lobby-players { grid-template-columns: 1fr; }
+  .arena-room-grid { grid-template-columns: 1fr; }
+  .room-heading { align-items: flex-start; flex-direction: column; }
+  .room-map { text-align: left; }
   .mode-card { min-height: 120px; }
   .customize-grid { grid-template-columns: 1fr; gap: 15px; }
   .preview-stage { min-height: 260px; }
@@ -199,5 +218,6 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   .game-toolbar .section-label { font-size: 8px; }
   .toolbar-actions .small-button { padding: 7px; font-size: 8px; }
   .touch-controls { display: flex; }
+  .touch-skills { display: flex; }
   .site-footer { font-size: 7px; }
 }

@@ -84,6 +84,16 @@ io.on("connection", (socket) => {
     acknowledge(callback, rooms.setCharacter(socket, payload?.characterId, payload?.cosmetics));
   });
 
+  socket.on("room:team", (payload, callback) => {
+    if (!limited(socket, "room:team", 6, 2_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
+    acknowledge(callback, rooms.setTeam(socket, payload?.team));
+  });
+
+  socket.on("room:settings", (payload, callback) => {
+    if (!limited(socket, "room:settings", 4, 2_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
+    acknowledge(callback, rooms.setSettings(socket, payload));
+  });
+
   socket.on("room:ready", (payload, callback) => {
     if (!limited(socket, "room:ready", 5, 2_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
     acknowledge(callback, rooms.setReady(socket, payload?.ready));
@@ -93,6 +103,12 @@ io.on("connection", (socket) => {
     if (!limited(socket, "room:input", 45, 1_000)) return;
     if (!validPayload(payload)) return;
     rooms.setInput(socket, payload.input);
+  });
+
+  socket.on("room:ping", (payload, callback) => {
+    if (!validPayload(payload)) return acknowledge(callback, { ok: false });
+    if (!limited(socket, "room:ping", 2, 1_000)) return acknowledge(callback, { ok: false });
+    acknowledge(callback, { ok: true });
   });
 
   socket.on("room:rematch", (payload, callback) => {

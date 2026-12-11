@@ -92,13 +92,17 @@ test("two independent Socket.IO clients create a room and receive the same attac
   sockets.push(first);
   const second = await connect(url, "integration-player-token-002");
   sockets.push(second);
+  assert.equal((await request(first, "room:ping", {})).ok, true);
 
-  const created = await request(first, "room:create", { token: "integration-player-token-001", characterId: "blaze" });
+  const created = await request(first, "room:create", {
+    token: "integration-player-token-001", characterId: "blaze", name: "Player One",
+  });
   assert.equal(created.ok, true);
   const joined = await request(second, "room:join", {
     token: "integration-player-token-002",
     roomCode: created.roomCode,
     characterId: "shadow",
+    name: "Player Two",
   });
   assert.equal(joined.ok, true);
   assert.equal((await request(first, "room:ready", { ready: true })).ok, true);

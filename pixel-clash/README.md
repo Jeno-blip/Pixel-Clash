@@ -1,14 +1,29 @@
 # PIXEL CLASH: ADVENTURE ARENA
 
-A self-contained 2D pixel-art fighting game built with Python and Pygame.
+A 2D pixel-art fighting game with a browser multiplayer edition and a desktop
+Python/Pygame reference.
 
 The desktop Python game remains available as a reference. A browser version
 now lives in `web/`, with shared combat rules in `shared/` and a Socket.IO
 multiplayer service in `server/`.
 
-The browser build includes Adventure, Solo VS AI, Training, articulated
-fighter poses, saved cosmetic customization, fixed-step combat, private rooms,
-quick match, server-validated attacks, reconnection grace, and rematch voting.
+The browser build includes Adventure, Solo VS AI, Training, and online team
+arenas configurable from 1v1 through 6v6. Rooms support nicknames, team
+selection, host-managed maps and match rules, optional passwords, private
+invites, quick match, reconnection grace, and team rematches. Online combat,
+energy, scoring, respawns, and breakable arena barriers are server-simulated;
+the client renders large arenas with a player-follow camera and minimap.
+
+Combat combos work in Solo, Adventure, Training, and online matches: press
+`J, J, K` for Dragon Strike, `K, K, U` for Lightning Kick, `Shift+J+K` for
+Shadow Rush, `O` for Spirit Blast, and `P` for the secondary skill. `I` uses
+the ultimate; `S+J+U` performs Sky Breaker. Spirit Blast costs 40 energy, has
+a six-second cooldown, and is simulated by the authoritative match rules.
+The on-screen skill bar and touch controls provide one-tap abilities.
+Online movement has a small visual prediction offset; health, hits, and
+projectiles remain server-authoritative. The fight HUD reports measured RTT.
+In the browser game, `U` activates the character special, `P` the secondary
+skill, `O` Spirit Blast, and `I` the ultimate.
 
 ## Run the browser game
 

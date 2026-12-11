@@ -33,16 +33,119 @@ test("private rooms admit two players and reject a third", () => {
   const second = fakeSocket("second");
   const third = fakeSocket("third");
 
-  assert.deepEqual(manager.create(first, { token: "player-token-0001", characterId: "blaze" }), {
+  assert.deepEqual(manager.create(first, { token: "player-token-0001", characterId: "blaze", name: "Player One" }), {
     ok: true, roomCode: "PX-72841", seat: 0,
   });
   assert.equal(manager.join(second, {
-    token: "player-token-0002", characterId: "shadow", roomCode: "PX-72841",
+    token: "player-token-0002", characterId: "shadow", name: "Player Two", roomCode: "PX-72841",
   }).ok, true);
   assert.equal(manager.join(third, {
-    token: "player-token-0003", roomCode: "PX-72841",
+    token: "player-token-0003", name: "Player Three", roomCode: "PX-72841",
   }).ok, false);
   assert.equal(manager.snapshot(manager.rooms.get("PX-72841")).players.length, 2);
+});
+
+test("six-versus-six rooms balance twelve players and enforce capacity", () => {
+  let now = 1_000;
+  const manager = new RoomManager(new FakeIo(), { now: () => now, codeGenerator: () => "PX-81818" });
+  const sockets = Array.from({ length: 13 }, (_, index) => fakeSocket(`arena-${index}`));
+  assert.equal(manager.create(sockets[0], {
+    token: "arena-player-token-0000",
+    name: "Same Name",
+    settings: { roomName: "Jeno's Arena", format: 6 },
+  }).ok, true);
+
+  for (let index = 1; index < 12; index += 1) {
+    const result = manager.join(sockets[index], {
+      token: `arena-player-token-${String(index).padStart(4, "0")}`,
+      name: "Same Name",
+      roomCode: "PX-81818",
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.seat, index);
+  }
+  assert.equal(manager.join(sockets[12], {
+    token: "arena-player-token-0012",
+    name: "Thirteenth",
+    roomCode: "PX-81818",
+  }).ok, false);
+
+  const room = manager.rooms.get("PX-81818");
+  assert.equal(room.players.length, 12);
+  assert.equal(new Set(room.players.map((player) => player.playerId)).size, 12);
+  assert.deepEqual(room.players.reduce((counts, player) => {
+    counts[player.team] += 1;
+    return counts;
+  }, { red: 0, blue: 0 }), { red: 6, blue: 6 });
+  assert.equal(manager.setSettings(sockets[0], { format: 5 }).ok, false);
+  for (const socket of sockets.slice(0, 12)) manager.setReady(socket, true);
+  now += 3_100;
+  manager.tick();
+  assert.equal(room.match.fighters.length, 12);
+  assert.equal(room.match.world.width, 4_800);
+  assert.equal(room.match.fighters.filter((fighter) => fighter.team === "red").length, 6);
+  assert.equal(manager.setSettings(sockets[0], { friendlyFire: true }).ok, false);
+  const firstX = room.match.fighters[0].x;
+  const lastX = room.match.fighters[11].x;
+  assert.equal(manager.setInput(sockets[0], { right: true }).ok, true);
+  assert.equal(manager.setInput(sockets[11], { left: true }).ok, true);
+  now += 34;
+  manager.tick();
+  assert.ok(room.match.fighters[0].x > firstX);
+  assert.ok(room.match.fighters[11].x < lastX);
+});
+
+test("room host controls settings and teams must be balanced before readying", () => {
+  const manager = new RoomManager(new FakeIo(), { codeGenerator: () => "PX-82828" });
+  const host = fakeSocket("settings-host");
+  const guest = fakeSocket("settings-guest");
+  manager.create(host, { token: "settings-player-token-01", name: "Host Player" });
+  manager.join(guest, {
+    token: "settings-player-token-02",
+    name: "Guest Player",
+    roomCode: "PX-82828",
+  });
+
+  assert.equal(manager.setSettings(guest, { format: 2 }).ok, false);
+  assert.equal(manager.setSettings(host, {
+    format: 2,
+    mapId: "frozen-kingdom",
+    durationSeconds: 120,
+    mode: "team-deathmatch",
+  }).ok, true);
+  assert.equal(manager.setTeam(guest, "red").ok, true);
+  assert.equal(manager.setReady(host, true).error, "Teams must be balanced before the match can start.");
+  assert.equal(manager.setTeam(guest, "blue").ok, true);
+  assert.equal(manager.setReady(host, true).ok, true);
+  assert.equal(manager.setReady(guest, true).ok, true);
+  assert.equal(manager.rooms.get("PX-82828").status, "countdown");
+});
+
+test("nickname validation and room passwords are enforced without using names as identity", () => {
+  const manager = new RoomManager(new FakeIo(), { codeGenerator: () => "PX-91919" });
+  const first = fakeSocket("name-host");
+  const second = fakeSocket("name-guest");
+  assert.equal(manager.create(first, { token: "name-player-token-001", name: "<script>" }).ok, false);
+  assert.equal(manager.create(first, {
+    token: "name-player-token-001",
+    name: " Fighter  ",
+    settings: { password: "arena-secret" },
+  }).ok, true);
+  assert.equal(manager.join(second, {
+    token: "name-player-token-002",
+    name: "Fighter",
+    roomCode: "PX-91919",
+    password: "wrong",
+  }).ok, false);
+  assert.equal(manager.join(second, {
+    token: "name-player-token-002",
+    name: "Fighter",
+    roomCode: "PX-91919",
+    password: "arena-secret",
+  }).ok, true);
+  const players = manager.rooms.get("PX-91919").players;
+  assert.equal(players[0].name, players[1].name);
+  assert.notEqual(players[0].playerId, players[1].playerId);
 });
 
 test("countdown starts only after both players are ready; inputs are validated", () => {
@@ -53,8 +156,8 @@ test("countdown starts only after both players are ready; inputs are validated",
   });
   const first = fakeSocket("host");
   const second = fakeSocket("guest");
-  manager.create(first, { token: "player-token-1001" });
-  manager.join(second, { token: "player-token-1002", roomCode: "PX-12345" });
+  manager.create(first, { token: "player-token-1001", name: "Player One" });
+  manager.join(second, { token: "player-token-1002", name: "Player Two", roomCode: "PX-12345" });
 
   manager.setReady(first, true);
   assert.equal(manager.rooms.get("PX-12345").status, "lobby");
@@ -65,6 +168,35 @@ test("countdown starts only after both players are ready; inputs are validated",
   assert.equal(manager.rooms.get("PX-12345").status, "fight");
   assert.equal(manager.setInput(first, { health: 0, damage: 999 }).ok, false);
   assert.equal(manager.setInput(first, { left: true, lightPunch: true }).ok, true);
+  assert.equal(manager.setInput(first, { spiritBlast: true, shadowRush: true, skyBreaker: true }).ok, true);
+});
+
+test("brief attack input pulses survive until the next authoritative tick", () => {
+  let now = 5_000;
+  const manager = new RoomManager(new FakeIo(), {
+    now: () => now,
+    codeGenerator: () => "PX-11111",
+  });
+  const first = fakeSocket("pulse-host");
+  const second = fakeSocket("pulse-guest");
+  manager.create(first, { token: "pulse-player-token-001", name: "Pulse One" });
+  manager.join(second, { token: "pulse-player-token-002", name: "Pulse Two", roomCode: "PX-11111" });
+  manager.setReady(first, true);
+  manager.setReady(second, true);
+  now += 3_100;
+  manager.tick();
+
+  const room = manager.rooms.get("PX-11111");
+  manager.setInput(first, { lightPunch: true });
+  manager.setInput(first, {});
+  assert.equal(room.players[0].input.lightPunch, undefined);
+  assert.equal(room.players[0].pendingActions.has("lightPunch"), true);
+
+  now += 34;
+  manager.tick();
+
+  assert.equal(room.match.fighters[0].attack, "lightPunch");
+  assert.equal(room.players[0].pendingActions.size, 0);
 });
 
 test("disconnected players can resume their seat during the grace period", () => {
@@ -75,8 +207,8 @@ test("disconnected players can resume their seat during the grace period", () =>
   });
   const first = fakeSocket("old-host");
   const second = fakeSocket("guest");
-  manager.create(first, { token: "player-token-2001" });
-  manager.join(second, { token: "player-token-2002", roomCode: "PX-54321" });
+  manager.create(first, { token: "player-token-2001", name: "Player One" });
+  manager.join(second, { token: "player-token-2002", name: "Player Two", roomCode: "PX-54321" });
   manager.disconnect(first);
   const resumed = fakeSocket("new-host");
   assert.deepEqual(manager.resume(resumed, "player-token-2001"), { roomCode: "PX-54321" });
@@ -93,8 +225,8 @@ test("both players can request a rematch and start a fresh round", () => {
   });
   const first = fakeSocket("rematch-host");
   const second = fakeSocket("rematch-guest");
-  manager.create(first, { token: "rematch-player-token-001" });
-  manager.join(second, { token: "rematch-player-token-002", roomCode: "PX-64219" });
+  manager.create(first, { token: "rematch-player-token-001", name: "Player One" });
+  manager.join(second, { token: "rematch-player-token-002", name: "Player Two", roomCode: "PX-64219" });
   manager.setReady(first, true);
   manager.setReady(second, true);
   now += 3_100;

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { io, type Socket } from "socket.io-client";
 import { CHARACTERS } from "../../shared/combat.js";
 
@@ -17,6 +17,7 @@ type Cosmetics = {
 };
 type Profile = {
   playerToken: string;
+  displayName: string;
   characterId: string;
   cosmetics: Cosmetics;
   xp: number;
@@ -27,7 +28,10 @@ type Profile = {
 };
 type RoomPlayer = {
   seat: number;
+  playerId: string;
   name: string;
+  team: "red" | "blue";
+  isHost: boolean;
   characterId: string;
   cosmetics: Cosmetics;
   ready: boolean;
@@ -36,6 +40,16 @@ type RoomPlayer = {
 };
 type Room = {
   roomCode: string;
+  roomName: string;
+  hostPlayerId: string;
+  format: number;
+  maxPlayers: number;
+  mapId: string;
+  durationSeconds: number;
+  friendlyFire: boolean;
+  allowSpectators: boolean;
+  mode: string;
+  hasPassword: boolean;
   status: string;
   countdownEndsAt: number;
   players: RoomPlayer[];
@@ -64,6 +78,7 @@ function createToken() {
 function loadProfile(): Profile {
   const fallback: Profile = {
     playerToken: createToken(),
+    displayName: "",
     characterId: "blaze",
     cosmetics: DEFAULT_COSMETICS,
     xp: 0,
@@ -80,6 +95,9 @@ function loadProfile(): Profile {
       ...fallback,
       ...parsed,
       playerToken: typeof parsed.playerToken === "string" ? parsed.playerToken : fallback.playerToken,
+      displayName: typeof parsed.displayName === "string" && /^[a-zA-Z0-9 _.-]{3,16}$/.test(parsed.displayName.trim())
+        ? parsed.displayName.trim()
+        : "",
       cosmetics: { ...DEFAULT_COSMETICS, ...parsed.cosmetics },
     };
   } catch {
@@ -87,8 +105,21 @@ function loadProfile(): Profile {
   }
 }
 
+const DEFAULT_ROOM_OPTIONS = {
+  roomName: "Pixel Clash Arena",
+  format: 1,
+  mapId: "neon-city",
+  durationSeconds: 180,
+  friendlyFire: false,
+  allowSpectators: true,
+  mode: "elimination",
+  respawnDelay: 5,
+};
+
 function App() {
   const [profile, setProfile] = useState<Profile>(loadProfile);
+  const [nicknameDraft, setNicknameDraft] = useState(profile.displayName);
+  const [nicknameError, setNicknameError] = useState("");
   const [page, setPage] = useState<View>(() => localStorage.getItem(ROOM_KEY) ? "lobby" : "menu");
   const [gameMode, setGameMode] = useState<GameMode>("solo");
   const [stage, setStage] = useState(0);
@@ -99,6 +130,10 @@ function App() {
   const [room, setRoom] = useState<Room | null>(null);
   const [seat, setSeat] = useState<number | null>(null);
   const [roomCodeInput, setRoomCodeInput] = useState(new URLSearchParams(window.location.search).get("room")?.toUpperCase() ?? "");
+  const [roomPassword, setRoomPassword] = useState("");
+  const [joinPassword, setJoinPassword] = useState("");
+  const [roomOptions, setRoomOptions] = useState(DEFAULT_ROOM_OPTIONS);
+  const [hostRoomName, setHostRoomName] = useState("");
   const [matchState, setMatchState] = useState<MatchState | null>(null);
   const [notice, setNotice] = useState("");
   const [connectionError, setConnectionError] = useState("");
@@ -208,6 +243,17 @@ function App() {
     }));
   }, []);
 
+  const saveNickname = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = nicknameDraft.trim();
+    if (name.length < 3 || name.length > 16 || !/^[a-zA-Z0-9 _.-]+$/.test(name)) {
+      setNicknameError("Use 3-16 letters, numbers, spaces, dots, underscores, or hyphens.");
+      return;
+    }
+    patchProfile({ displayName: name });
+    setNicknameError("");
+  };
+
   const enterMultiplayer = () => {
     setNotice("");
     setConnectionError("");
@@ -235,17 +281,24 @@ function App() {
   };
 
   const createRoom = () => sendRoomAction("room:create", {
-    token: profile.playerToken, characterId: profile.characterId, cosmetics: profile.cosmetics,
+    token: profile.playerToken,
+    name: profile.displayName,
+    characterId: profile.characterId,
+    cosmetics: profile.cosmetics,
+    settings: { ...roomOptions, roomName: roomOptions.roomName || `${profile.displayName}'s Arena`, password: roomPassword },
   });
 
   const joinRoom = () => sendRoomAction("room:join", {
-    token: profile.playerToken, characterId: profile.characterId,
-    cosmetics: profile.cosmetics, roomCode: roomCodeInput,
+    token: profile.playerToken, name: profile.displayName, characterId: profile.characterId,
+    cosmetics: profile.cosmetics, roomCode: roomCodeInput, password: joinPassword,
   });
 
   const quickMatch = () => sendRoomAction("room:quick-match", {
-    token: profile.playerToken, characterId: profile.characterId, cosmetics: profile.cosmetics,
+    token: profile.playerToken, name: profile.displayName,
+    characterId: profile.characterId, cosmetics: profile.cosmetics,
   });
+
+  const changeRoomSettings = (settings: object) => sendRoomAction("room:settings", settings);
 
   const changeOnlineCharacter = (characterId: string) => {
     patchProfile({ characterId });
@@ -362,7 +415,7 @@ function App() {
           <span>PIXEL <b>CLASH</b></span>
         </button>
         <div className="topbar-right">
-          <span className="profile-chip">{profile.characterId.toUpperCase()} · LV {profile.level} · {profile.xp} XP</span>
+          <span className="profile-chip">{profile.displayName || "PLAYER"} · {profile.characterId.toUpperCase()} · LV {profile.level}</span>
           {page === "game" && <button className="icon-button" onClick={fullscreen} title="Toggle fullscreen">⛶</button>}
         </div>
       </header>
@@ -401,7 +454,7 @@ function App() {
         <section className="content-card lobby-screen">
           <div className="section-label">ONLINE MATCHMAKING</div>
           <h2>FIGHT A FRIEND</h2>
-          <p className="muted">Create a private room or join with a code. The match starts after both players are ready.</p>
+          <p className="muted">Create a team arena for up to 12 players, or join a room by code. Everyone must be ready to start.</p>
           <div className={`connection-line ${connected ? "connected" : ""}`}>
             <span className="status-dot" /> {connected ? "SERVER CONNECTED" : "CONNECTING TO MULTIPLAYER"}
           </div>
@@ -409,6 +462,10 @@ function App() {
           {notice && <p className="notice-message">{notice}</p>}
           {room ? (
             <div className="room-panel">
+              <div className="room-heading">
+                <div><span className="eyebrow">{room.format}V{room.format} ARENA · {room.players.length}/{room.maxPlayers} PLAYERS</span><h3>{room.roomName}</h3></div>
+                <span className="room-map">{room.mapId.replace(/-/g, " ").toUpperCase()} · {Math.ceil(room.durationSeconds / 60)} MIN</span>
+              </div>
               <div className="room-code-block">
                 <span className="eyebrow">ROOM CODE</span>
                 <strong>{room.roomCode}</strong>
@@ -419,14 +476,14 @@ function App() {
                 {room.players.map((player) => {
                   const character = CHARACTERS.find((item) => item.id === player.characterId) ?? CHARACTERS[0];
                   return (
-                    <div className="lobby-player" key={player.seat}>
+                    <div className={`lobby-player team-${player.team}`} key={player.playerId}>
                       <FighterPortrait characterId={character.id} cosmetics={player.cosmetics} compact />
-                      <div><b>{player.name}</b><span>{character.name} · {player.connected ? "CONNECTED" : "RECONNECTING"}</span></div>
+                      <div><b>{player.name}{player.isHost ? " · HOST" : ""}</b><span>{character.name} · TEAM {player.team.toUpperCase()} · {player.connected ? "CONNECTED" : "RECONNECTING"}</span></div>
                       <strong className={player.ready ? "ready-word" : "not-ready"}>{player.ready ? "READY" : "NOT READY"}</strong>
                     </div>
                   );
                 })}
-                {room.players.length < 2 && <div className="waiting-player">WAITING FOR PLAYER 2…</div>}
+                {room.players.length < room.maxPlayers && <div className="waiting-player">ROOM OPEN · {room.maxPlayers - room.players.length} OPEN SEATS</div>}
               </div>
               {room.status === "waiting" || room.status === "lobby" ? (
                 <>
@@ -435,10 +492,57 @@ function App() {
                       {CHARACTERS.map((fighter) => <option value={fighter.id} key={fighter.id}>{fighter.name} — {fighter.style}</option>)}
                     </select>
                   </label>
+                  {room.players.find((player) => player.seat === seat) && (
+                    <label className="field-label">YOUR TEAM
+                      <select
+                        value={room.players.find((player) => player.seat === seat)!.team}
+                        onChange={(event) => sendRoomAction("room:team", { team: event.target.value })}
+                      >
+                        <option value="red">TEAM RED</option><option value="blue">TEAM BLUE</option>
+                      </select>
+                    </label>
+                  )}
+                  {room.hostPlayerId === room.players.find((player) => player.seat === seat)?.playerId && (
+                    <div className="room-settings-panel">
+                      <span className="eyebrow">HOST ROOM SETTINGS</span>
+                      <label className="field-label">ROOM NAME
+                        <input value={hostRoomName || room.roomName} maxLength={32} onChange={(event) => setHostRoomName(event.target.value)} onBlur={() => {
+                          const name = hostRoomName.trim();
+                          if (name && name !== room.roomName) changeRoomSettings({ roomName: name });
+                        }} />
+                      </label>
+                      <div className="arena-room-grid">
+                        <label className="field-label">TEAM SIZE
+                          <select value={room.format} onChange={(event) => changeRoomSettings({ format: Number(event.target.value) })}>
+                            {[1, 2, 3, 4, 5, 6].map((size) => <option key={size} value={size}>{size}V{size} · {size * 2} PLAYERS</option>)}
+                          </select>
+                        </label>
+                        <label className="field-label">ARENA
+                          <select value={room.mapId} onChange={(event) => changeRoomSettings({ mapId: event.target.value })}>
+                            <option value="neon-city">NEON CITY</option><option value="ancient-temple">ANCIENT TEMPLE</option>
+                            <option value="volcanic-battleground">VOLCANIC BATTLEGROUND</option><option value="frozen-kingdom">FROZEN KINGDOM</option>
+                            <option value="shadow-fortress">SHADOW FORTRESS</option>
+                          </select>
+                        </label>
+                        <label className="field-label">MATCH LENGTH
+                          <select value={room.durationSeconds} onChange={(event) => changeRoomSettings({ durationSeconds: Number(event.target.value) })}>
+                            {[60, 120, 180, 300, 600].map((seconds) => <option key={seconds} value={seconds}>{seconds / 60} MINUTES</option>)}
+                          </select>
+                        </label>
+                        <label className="field-label">MATCH MODE
+                          <select value={room.mode} onChange={(event) => changeRoomSettings({ mode: event.target.value })}>
+                            <option value="elimination">TEAM ELIMINATION</option><option value="team-deathmatch">TEAM DEATHMATCH</option>
+                          </select>
+                        </label>
+                      </div>
+                      <label className="check-field"><input type="checkbox" checked={room.friendlyFire} onChange={(event) => changeRoomSettings({ friendlyFire: event.target.checked })} /> FRIENDLY FIRE</label>
+                      <label className="check-field"><input type="checkbox" checked={room.allowSpectators} onChange={(event) => changeRoomSettings({ allowSpectators: event.target.checked })} /> ALLOW SPECTATORS</label>
+                    </div>
+                  )}
                   <div className="lobby-actions">
                     <button
                       className="primary-button"
-                      disabled={room.players.length < 2 || seat === null}
+                      disabled={room.players.length < 2 || seat === null || !room.players.every((player) => player.team === "red" || player.team === "blue")}
                       onClick={() => sendRoomAction("room:ready", { ready: !room.players.find((player) => player.seat === seat)?.ready })}
                     >
                       {room.players.find((player) => player.seat === seat)?.ready ? "CANCEL READY" : "READY"}
@@ -447,7 +551,7 @@ function App() {
                   </div>
                 </>
               ) : room.status === "countdown" ? (
-                <div className="countdown-message">BOTH FIGHTERS READY — MATCH STARTING</div>
+                <div className="countdown-message">TEAMS READY — MATCH STARTING</div>
               ) : room.status === "fight" ? (
                 <button className="primary-button" onClick={() => setPage("game")}>CONTINUE MATCH</button>
               ) : room.status === "finished" ? (
@@ -459,18 +563,56 @@ function App() {
               <button className="text-button" onClick={closeRoom}>EXIT ROOM</button>
             </div>
           ) : (
-            <div className="matchmaking-grid">
-              <button className="mode-card" onClick={createRoom} disabled={!connected}>
-                <span className="mode-number">A</span><b>CREATE ROOM</b><small>Get a shareable private code</small>
-              </button>
+            <div className="room-creation">
+              <div className="create-room-settings">
+                <span className="eyebrow">CREATE TEAM ARENA</span>
+                <div className="arena-room-grid">
+                  <label className="field-label">ROOM NAME
+                    <input value={roomOptions.roomName} maxLength={32} onChange={(event) => setRoomOptions({ ...roomOptions, roomName: event.target.value })} />
+                  </label>
+                  <label className="field-label">TEAM SIZE
+                    <select value={roomOptions.format} onChange={(event) => setRoomOptions({ ...roomOptions, format: Number(event.target.value) })}>
+                      {[1, 2, 3, 4, 5, 6].map((size) => <option key={size} value={size}>{size}V{size} · {size * 2} PLAYERS</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">ARENA
+                    <select value={roomOptions.mapId} onChange={(event) => setRoomOptions({ ...roomOptions, mapId: event.target.value })}>
+                      <option value="neon-city">NEON CITY</option><option value="ancient-temple">ANCIENT TEMPLE</option>
+                      <option value="volcanic-battleground">VOLCANIC BATTLEGROUND</option><option value="frozen-kingdom">FROZEN KINGDOM</option>
+                      <option value="shadow-fortress">SHADOW FORTRESS</option>
+                    </select>
+                  </label>
+                  <label className="field-label">MATCH MODE
+                    <select value={roomOptions.mode} onChange={(event) => setRoomOptions({ ...roomOptions, mode: event.target.value })}>
+                      <option value="elimination">TEAM ELIMINATION</option><option value="team-deathmatch">TEAM DEATHMATCH</option>
+                    </select>
+                  </label>
+                  <label className="field-label">MATCH LENGTH
+                    <select value={roomOptions.durationSeconds} onChange={(event) => setRoomOptions({ ...roomOptions, durationSeconds: Number(event.target.value) })}>
+                      {[60, 120, 180, 300, 600].map((seconds) => <option key={seconds} value={seconds}>{seconds / 60} MINUTES</option>)}
+                    </select>
+                  </label>
+                </div>
+                <label className="field-label">OPTIONAL ROOM PASSWORD
+                  <input value={roomPassword} type="password" maxLength={64} onChange={(event) => setRoomPassword(event.target.value)} />
+                </label>
+                <label className="check-field"><input type="checkbox" checked={roomOptions.friendlyFire} onChange={(event) => setRoomOptions({ ...roomOptions, friendlyFire: event.target.checked })} /> FRIENDLY FIRE</label>
+                <label className="check-field"><input type="checkbox" checked={roomOptions.allowSpectators} onChange={(event) => setRoomOptions({ ...roomOptions, allowSpectators: event.target.checked })} /> ALLOW SPECTATORS</label>
+              </div>
+              <div className="matchmaking-grid">
               <div className="mode-card join-card">
                 <span className="mode-number">B</span><b>JOIN ROOM</b>
                 <input value={roomCodeInput} maxLength={8} placeholder="PX-72841" onChange={(event) => setRoomCodeInput(event.target.value.toUpperCase())} />
+                <input value={joinPassword} type="password" maxLength={64} placeholder="Room password (if required)" onChange={(event) => setJoinPassword(event.target.value)} />
                 <button className="small-button" onClick={joinRoom} disabled={!connected}>JOIN ROOM</button>
               </div>
+              <button className="mode-card" onClick={createRoom} disabled={!connected}>
+                <span className="mode-number">A</span><b>CREATE ROOM</b><small>Invite friends to your arena</small>
+              </button>
               <button className="mode-card" onClick={quickMatch} disabled={!connected}>
                 <span className="mode-number">C</span><b>QUICK MATCH</b><small>Join an available waiting room</small>
               </button>
+              </div>
             </div>
           )}
           <button className="back-button" onClick={closeRoom}>← BACK TO MAIN MENU</button>
@@ -573,6 +715,7 @@ function App() {
               stage={stage}
               socket={gameMode === "online" ? socket : null}
               initialMatch={gameMode === "online" ? matchState : null}
+              seat={seat}
               quality={profile.quality}
               difficulty={profile.difficulty}
               onResult={reportResult}
@@ -602,6 +745,20 @@ function App() {
             </div>
           )}
         </section>
+      )}
+      {!profile.displayName && (
+        <div className="game-overlay nickname-overlay">
+          <form className="result-card nickname-card" onSubmit={saveNickname}>
+            <span className="section-label">PLAYER IDENTITY</span>
+            <h2>CHOOSE A NICKNAME</h2>
+            <p>Pick a name that will appear above your fighter in online arenas.</p>
+            <label className="field-label">NICKNAME
+              <input autoFocus value={nicknameDraft} maxLength={16} onChange={(event) => setNicknameDraft(event.target.value)} />
+            </label>
+            {nicknameError && <p className="error-message">{nicknameError}</p>}
+            <button className="primary-button" type="submit">SAVE NICKNAME</button>
+          </form>
+        </div>
       )}
       <footer className="site-footer"><span>ORIGINAL CHARACTERS · LOCAL SAVE · PIXEL ART</span><span>© PIXEL CLASH ARENA</span></footer>
     </main>

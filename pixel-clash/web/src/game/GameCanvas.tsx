@@ -19,7 +19,7 @@ type GameProfile = {
 };
 
 export default function GameCanvas({
-  mode, characterId, cosmetics, stage, socket, initialMatch, quality, difficulty, onResult,
+  mode, characterId, cosmetics, stage, socket, initialMatch, seat, quality, difficulty, onResult,
 }: {
   mode: GameMode;
   characterId: string;
@@ -27,6 +27,7 @@ export default function GameCanvas({
   stage: number;
   socket: Socket | null;
   initialMatch: any;
+  seat: number | null;
   quality: GameProfile["quality"];
   difficulty: GameProfile["difficulty"];
   onResult: (winner: number | null) => void;
@@ -39,7 +40,7 @@ export default function GameCanvas({
   useEffect(() => {
     if (!parent.current) return;
     const scene = new PixelClashScene({
-      mode, characterId, cosmetics, stage, socket, initialMatch, quality, difficulty,
+      mode, characterId, cosmetics, stage, socket, initialMatch, seat: seat ?? 0, quality, difficulty,
       onResult: (winner) => callbackRef.current(winner),
     });
     sceneRef.current = scene;
@@ -59,7 +60,7 @@ export default function GameCanvas({
       sceneRef.current = null;
       game.destroy(true);
     };
-  }, [mode, characterId, JSON.stringify(cosmetics), stage, socket, quality, difficulty]);
+  }, [mode, characterId, JSON.stringify(cosmetics), stage, socket, seat, quality, difficulty]);
 
   const touch = (key: string, value: boolean) => sceneRef.current?.setTouchInput(key, value);
   const touchButton = (label: string, key: string, action = key) => (
@@ -82,6 +83,13 @@ export default function GameCanvas({
         <div className="touch-cluster">
           {touchButton("W", "jump")}{touchButton("GUARD", "block")}
           {touchButton("KICK", "kick")}{touchButton("U", "special")}
+        </div>
+        <div className="touch-skills">
+          {touchButton("RUSH", "shadowRush")}
+          {touchButton("ULT", "ultimate")}
+          {touchButton("P", "secondarySpecial")}
+          {touchButton("BLAST", "spiritBlast")}
+          {touchButton("SKY", "skyBreaker")}
         </div>
       </div>
     </div>

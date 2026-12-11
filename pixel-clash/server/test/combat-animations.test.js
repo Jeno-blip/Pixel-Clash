@@ -47,7 +47,9 @@ test("roundhouse rotates and lifts the attacking leg", () => {
   assert.equal(pose.attackPart, "foot");
   assert.ok(pose.kneeFront.x > 40);
   assert.ok(pose.footFront.y < 80);
-  assert.ok(Math.abs(pose.footFront.x - pose.kneeFront.x) > 20);
+  assert.ok(Math.abs(pose.ankleFront.x - pose.hipFront.x) > 18);
+  assert.ok(Math.abs(Math.hypot(pose.kneeFront.x - pose.hipFront.x, pose.kneeFront.y - pose.hipFront.y) - 13.5) < 0.001);
+  assert.ok(Math.abs(Math.hypot(pose.ankleFront.x - pose.kneeFront.x, pose.ankleFront.y - pose.kneeFront.y) - 13.5) < 0.001);
 });
 
 test("jump kick uses the elevated foot while airborne", () => {
@@ -65,8 +67,49 @@ test("sweep hitbox tracks the extended foot near the ground", () => {
   const hitbox = getAttackHitbox(fighter);
 
   assert.equal(pose.attackPart, "foot");
-  assert.ok(hitbox.y > fighter.y + 75);
+  assert.ok(hitbox.y > fighter.y + 70);
   assert.ok(hitbox.x + hitbox.width / 2 >= fighter.x + pose.footFront.x - 1);
+});
+
+test("leg segment lengths remain fixed across idle, airborne, and attack poses", () => {
+  const fighter = createMatch().fighters[0];
+  const poses = [];
+  poses.push(getFighterPose(fighter));
+  fighter.vx = fighter.speed;
+  poses.push(getFighterPose(fighter));
+  fighter.grounded = false;
+  poses.push(getFighterPose(fighter));
+  poses.push(getFighterPose(activeAttack("sweep")));
+  fighter.grounded = true;
+  fighter.vx = 0;
+  fighter.attack = null;
+  fighter.resultState = "defeat";
+  poses.push(getFighterPose(fighter));
+
+  for (const pose of poses) {
+    for (const side of ["Back", "Front"]) {
+      const upper = Math.hypot(
+        pose[`knee${side}`].x - pose[`hip${side}`].x,
+        pose[`knee${side}`].y - pose[`hip${side}`].y,
+      );
+      const lower = Math.hypot(
+        pose[`ankle${side}`].x - pose[`knee${side}`].x,
+        pose[`ankle${side}`].y - pose[`knee${side}`].y,
+      );
+      assert.ok(Math.abs(upper - 13.5) < 0.001);
+      assert.ok(Math.abs(lower - 13.5) < 0.001);
+      const upperArm = Math.hypot(
+        pose[`elbow${side}`].x - pose[`shoulder${side}`].x,
+        pose[`elbow${side}`].y - pose[`shoulder${side}`].y,
+      );
+      const lowerArm = Math.hypot(
+        pose[`hand${side}`].x - pose[`elbow${side}`].x,
+        pose[`hand${side}`].y - pose[`elbow${side}`].y,
+      );
+      assert.ok(Math.abs(upperArm - 14) < 0.001);
+      assert.ok(Math.abs(lowerArm - 14) < 0.001);
+    }
+  }
 });
 
 test("attack hitboxes are inactive outside active frames", () => {

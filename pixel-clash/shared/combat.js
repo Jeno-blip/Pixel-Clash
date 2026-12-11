@@ -1,4 +1,13 @@
 export const WORLD = { width: 960, height: 540, ground: 452 };
+export const MAX_ENERGY = 100;
+export const ARENA_SIZES = {
+  1: { width: 1600, height: 900 },
+  2: { width: 2200, height: 1200 },
+  3: { width: 2800, height: 1400 },
+  4: { width: 3400, height: 1600 },
+  5: { width: 4000, height: 2000 },
+  6: { width: 4800, height: 2400 },
+};
 
 export const CHARACTERS = [
   { id: "blaze", name: "BLAZE", style: "Balanced striker", color: "#44c2ef", accent: "#ffad43", speed: 245, damage: 0, defense: 0.05, special: "Flame Strike" },
@@ -8,15 +17,23 @@ export const CHARACTERS = [
 
 export const ATTACKS = {
   lightPunch: { startup: 0.08, active: 0.10, recovery: 0.20, damage: 6, range: 48, stamina: 5, knockback: 100, shape: "punch" },
-  fastPunch: { startup: 0.04, active: 0.08, recovery: 0.17, damage: 4, range: 42, stamina: 4, knockback: 70, shape: "punch" },
+  fastPunch: { startup: 0.04, active: 0.08, recovery: 0.17, damage: 4, range: 42, stamina: 4, energyCost: 10, knockback: 70, shape: "punch" },
   heavyPunch: { startup: 0.16, active: 0.12, recovery: 0.29, damage: 12, range: 54, stamina: 10, knockback: 175, shape: "punch" },
+  hook: { startup: 0.13, active: 0.12, recovery: 0.25, damage: 10, range: 48, stamina: 8, knockback: 120, shape: "hook" },
+  uppercut: { startup: 0.15, active: 0.14, recovery: 0.31, damage: 14, range: 52, stamina: 12, knockback: 205, shape: "uppercut" },
   kick: { startup: 0.12, active: 0.13, recovery: 0.23, damage: 9, range: 66, stamina: 8, knockback: 135, shape: "kick" },
   heavyKick: { startup: 0.20, active: 0.15, recovery: 0.31, damage: 15, range: 74, stamina: 13, knockback: 210, shape: "kick" },
   sweep: { startup: 0.20, active: 0.16, recovery: 0.34, damage: 13, range: 78, stamina: 12, knockback: 170, shape: "sweep" },
   jumpAttack: { startup: 0.08, active: 0.14, recovery: 0.24, damage: 11, range: 68, stamina: 8, knockback: 150, shape: "kick" },
   dashAttack: { startup: 0.06, active: 0.13, recovery: 0.26, damage: 10, range: 62, stamina: 9, knockback: 165, shape: "punch" },
-  special: { startup: 0.18, active: 0.18, recovery: 0.34, damage: 20, range: 106, stamina: 28, knockback: 260, shape: "special" },
-  ultimate: { startup: 0.28, active: 0.22, recovery: 0.44, damage: 32, range: 128, stamina: 25, knockback: 330, shape: "ultimate" },
+  special: { startup: 0.18, active: 0.18, recovery: 0.34, damage: 20, range: 106, stamina: 28, energyCost: 25, knockback: 260, shape: "special", cooldown: 3 },
+  secondarySpecial: { startup: 0.20, active: 0.16, recovery: 0.38, damage: 18, range: 92, stamina: 22, energyCost: 25, knockback: 220, shape: "special", cooldown: 7 },
+  ultimate: { startup: 0.28, active: 0.22, recovery: 0.44, damage: 32, range: 128, stamina: 25, energyCost: 80, knockback: 330, shape: "ultimate", cooldown: 8 },
+  dragonStrike: { startup: 0.12, active: 0.16, recovery: 0.32, damage: 16, range: 72, stamina: 16, energyCost: 20, knockback: 210, shape: "kick", cooldown: 0.35 },
+  lightningKick: { startup: 0.16, active: 0.16, recovery: 0.34, damage: 18, range: 80, stamina: 18, energyCost: 25, knockback: 230, shape: "kick", cooldown: 0.5 },
+  shadowRush: { startup: 0.06, active: 0.20, recovery: 0.36, damage: 17, range: 70, stamina: 18, energyCost: 25, knockback: 205, shape: "spin", cooldown: 0.5 },
+  skyBreaker: { startup: 0.12, active: 0.16, recovery: 0.38, damage: 20, range: 58, stamina: 20, energyCost: 30, knockback: 240, shape: "uppercut", cooldown: 0.6 },
+  spiritBlast: { startup: 0.42, active: 0.10, recovery: 0.38, damage: 25, range: WORLD.width, stamina: 0, knockback: 220, shape: "projectile", energyCost: 40, cooldown: 6 },
 };
 
 const INPUT_ACTIONS = [
@@ -28,15 +45,36 @@ const INPUT_ACTIONS = [
   ["jumpAttack", "jumpAttack"],
   ["dashAttack", "dashAttack"],
   ["special", "special"],
+  ["secondarySpecial", "secondarySpecial"],
   ["ultimate", "ultimate"],
 ];
 
-export function createFighter(seat, characterId = "blaze", x = 0) {
+const COMBO_SEQUENCES = [
+  { sequence: ["lightPunch", "lightPunch", "heavyPunch"], attack: "dragonStrike" },
+  { sequence: ["heavyPunch", "heavyPunch", "special"], attack: "lightningKick" },
+];
+const COMBO_REQUESTS = ["spiritBlast", "shadowRush", "skyBreaker"];
+const COMBO_ATTACKS = new Set(["dragonStrike", "lightningKick", "shadowRush", "skyBreaker", "spiritBlast", "secondarySpecial"]);
+
+function getEnergy(fighter) {
+  return fighter.energy ?? fighter.ultimateEnergy ?? 0;
+}
+
+function setEnergy(fighter, value) {
+  fighter.energy = Math.max(0, Math.min(MAX_ENERGY, value));
+  fighter.ultimateEnergy = fighter.energy;
+}
+
+export function createFighter(seat, characterId = "blaze", x = 0, options = {}) {
   const character = CHARACTERS.find((item) => item.id === characterId) ?? CHARACTERS[0];
+  const world = options.world ?? WORLD;
+  const team = options.team ?? (seat === 0 ? "red" : "blue");
   return {
     seat,
+    playerId: options.playerId ?? `local-${seat}`,
+    name: options.name ?? character.name,
+    team,
     characterId: character.id,
-    name: character.name,
     color: character.color,
     accent: character.accent,
     speed: character.speed,
@@ -44,15 +82,17 @@ export function createFighter(seat, characterId = "blaze", x = 0) {
     damageReduction: character.defense,
     specialName: character.special,
     x,
-    y: WORLD.ground - 88,
+    spawnX: x,
+    y: world.ground - 88,
     vx: 0,
     vy: 0,
     width: 44,
     height: 88,
-    facing: seat === 0 ? 1 : -1,
+    facing: team === "red" ? 1 : -1,
     health: 100,
     stamina: 100,
-    ultimateEnergy: 0,
+    energy: MAX_ENERGY,
+    ultimateEnergy: MAX_ENERGY,
     blocking: false,
     crouching: false,
     grounded: true,
@@ -60,8 +100,12 @@ export function createFighter(seat, characterId = "blaze", x = 0) {
     attackElapsed: 0,
     attackCooldown: 0,
     specialCooldown: 0,
+    secondarySpecialCooldown: 0,
+    spiritBlastCooldown: 0,
     ultimateCooldown: 0,
     hitstun: 0,
+    respawnTimer: 0,
+    spawnProtection: 0,
     dashTimer: 0,
     attackHit: false,
     attackSerial: 0,
@@ -70,6 +114,10 @@ export function createFighter(seat, characterId = "blaze", x = 0) {
     lastHit: null,
     comboHits: 0,
     comboTimer: 0,
+    comboInputBuffer: [],
+    bufferedAttack: null,
+    projectileLaunched: false,
+    lastComboName: "",
     animationTime: 0,
     landingTimer: 0,
     resultState: null,
@@ -77,19 +125,85 @@ export function createFighter(seat, characterId = "blaze", x = 0) {
   };
 }
 
-export function createMatch({ mode = "solo", characterA = "blaze", characterB = "shadow", names = ["PLAYER 1", "PLAYER 2"] } = {}) {
-  const first = createFighter(0, characterA, 230);
-  const second = createFighter(1, characterB, 686);
-  first.opponentName = names[1];
-  second.opponentName = names[0];
+function makeArenaObstacles(world, mapId) {
+  const obstacleStyles = {
+    "neon-city": { kind: "neon", health: 80 },
+    "ancient-temple": { kind: "stone", health: 150 },
+    "volcanic-battleground": { kind: "crystal", health: 100 },
+    "frozen-kingdom": { kind: "ice", health: 70 },
+    "shadow-fortress": { kind: "shadow", health: 120 },
+  };
+  const style = obstacleStyles[mapId] ?? obstacleStyles["neon-city"];
+  const center = Math.floor(world.width / 2);
+  return [-180, 140].map((offset, index) => ({
+    id: `${mapId}-${index}`,
+    x: center + offset,
+    y: world.ground - 108,
+    width: 40,
+    height: 108,
+    health: style.health,
+    maxHealth: style.health,
+    kind: style.kind,
+  }));
+}
+
+export function createMatch({
+  mode = "solo",
+  characterA = "blaze",
+  characterB = "shadow",
+  names = ["PLAYER 1", "PLAYER 2"],
+  players,
+  format = 1,
+  mapId = "neon-city",
+  durationSeconds = 99,
+  friendlyFire = false,
+  matchMode = "elimination",
+  respawnDelay = 5,
+} = {}) {
+  const multiplayerPlayers = Array.isArray(players) && players.length >= 2;
+  const roster = multiplayerPlayers ? players : [
+    { seat: 0, characterId: characterA, name: names[0], team: "red" },
+    { seat: 1, characterId: characterB, name: names[1], team: "blue" },
+  ];
+  const selectedFormat = Math.max(1, Math.min(6, Number.isInteger(format) ? format : Math.ceil(roster.length / 2)));
+  const dimensions = multiplayerPlayers ? ARENA_SIZES[selectedFormat] : WORLD;
+  const world = {
+    width: dimensions.width,
+    height: dimensions.height,
+    ground: dimensions.height === WORLD.height ? WORLD.ground : dimensions.height - 100,
+    mapId,
+  };
+  const teamSlots = { red: 0, blue: 0 };
+  const fighters = roster.map((player, index) => {
+    const team = player.team === "blue" ? "blue" : "red";
+    const slot = teamSlots[team]++;
+    const x = team === "red"
+      ? 100 + slot * 58
+      : world.width - 100 - 44 - slot * 58;
+    return createFighter(player.seat ?? index, player.characterId, x, {
+      world,
+      playerId: player.playerId,
+      name: player.name ?? names[index] ?? `PLAYER ${index + 1}`,
+      team,
+    });
+  });
   return {
     mode,
     status: "fight",
-    fighters: [first, second],
-    timer: 99,
+    fighters,
+    world,
+    obstacles: multiplayerPlayers ? makeArenaObstacles(world, mapId) : [],
+    format: selectedFormat,
+    mapId,
+    friendlyFire: Boolean(friendlyFire),
+    matchMode,
+    respawnDelay,
+    teamScores: { red: 0, blue: 0 },
+    timer: durationSeconds,
     elapsed: 0,
     revision: 0,
     roundId: 1,
+    projectiles: [],
     winner: null,
     round: 1,
   };
@@ -111,12 +225,25 @@ function rising(input, previous, key) {
   return Boolean(input[key] && !previous[key]);
 }
 
-export function startAttack(fighter, kind) {
+export function startAttack(fighter, kind, comboCancel = false) {
   const spec = ATTACKS[kind];
-  if (!spec || fighter.attack || fighter.attackCooldown > 0 || fighter.hitstun > 0) return false;
+  if (!spec || fighter.hitstun > 0) return false;
   if (kind === "special" && fighter.specialCooldown > 0) return false;
-  if (kind === "ultimate" && (fighter.ultimateCooldown > 0 || fighter.ultimateEnergy < 100)) return false;
+  if (kind === "ultimate" && fighter.ultimateCooldown > 0) return false;
+  if (kind === "secondarySpecial" && fighter.secondarySpecialCooldown > 0) return false;
+  if (kind === "spiritBlast" && fighter.spiritBlastCooldown > 0) return false;
+  if (spec.energyCost && getEnergy(fighter) < spec.energyCost) return false;
+  if (COMBO_ATTACKS.has(kind) && fighter[`${kind}Cooldown`] > 0) return false;
   if (fighter.stamina < spec.stamina) return false;
+  if (fighter.attack) {
+    if (!comboCancel) return false;
+    const currentSpec = ATTACKS[fighter.attack];
+    if (!currentSpec || fighter.attackElapsed < currentSpec.startup + currentSpec.active * 0.45) return false;
+    fighter.attack = null;
+    fighter.attackCooldown = 0;
+  } else if (fighter.attackCooldown > 0) {
+    return false;
+  }
 
   fighter.stamina -= spec.stamina;
   fighter.attack = kind;
@@ -125,10 +252,23 @@ export function startAttack(fighter, kind) {
   fighter.attackStartedAt = fighter.animationTime;
   fighter.attackCooldown = spec.startup + spec.active + spec.recovery + 0.06;
   fighter.attackHit = false;
-  if (kind === "special") fighter.specialCooldown = 3;
+  fighter.projectileLaunched = false;
+  if (spec.energyCost) setEnergy(fighter, getEnergy(fighter) - spec.energyCost);
+  if (COMBO_ATTACKS.has(kind)) {
+    fighter.lastComboName = kind;
+    fighter[`${kind}Cooldown`] = spec.cooldown ?? 0.4;
+  }
+  if (kind === "special") fighter.specialCooldown = spec.cooldown;
+  if (kind === "secondarySpecial") fighter.secondarySpecialCooldown = spec.cooldown;
+  if (kind === "spiritBlast") {
+    fighter.spiritBlastCooldown = spec.cooldown;
+  }
   if (kind === "ultimate") {
-    fighter.ultimateCooldown = 8;
-    fighter.ultimateEnergy = 0;
+    fighter.ultimateCooldown = spec.cooldown;
+  }
+  if (kind === "shadowRush") {
+    fighter.dashTimer = 0.22;
+    fighter.vx = fighter.facing * fighter.speed * 2.4;
   }
   if (kind === "ultimate") fighter.cinematicTimer = 0.65;
   if (kind === "special" && fighter.characterId === "shadow") {
@@ -138,10 +278,46 @@ export function startAttack(fighter, kind) {
   return true;
 }
 
-function updateFighter(fighter, opponent, rawInput, dt) {
+function findComboAttack(fighter, input, previous) {
+  const requestedCombo = COMBO_REQUESTS.find((action) => rising(input, previous, action));
+  if (requestedCombo) return requestedCombo;
+  const newInputs = ["lightPunch", "heavyPunch", "special"].filter((key) => rising(input, previous, key));
+  for (const key of newInputs) fighter.comboInputBuffer.push({ key, at: fighter.animationTime });
+  fighter.comboInputBuffer = fighter.comboInputBuffer
+    .filter((entry) => fighter.animationTime - entry.at <= 0.9)
+    .slice(-3);
+  for (const combo of COMBO_SEQUENCES) {
+    const keys = fighter.comboInputBuffer.map((entry) => entry.key);
+    if (keys.length === 3 && combo.sequence.every((key, index) => keys[index] === key)) {
+      fighter.comboInputBuffer = [];
+      return fighter.comboHits > 0 ? combo.attack : null;
+    }
+  }
+  const keys = fighter.comboInputBuffer.map((entry) => entry.key);
+  if (keys.length === 2 && keys[0] === "lightPunch" && keys[1] === "lightPunch") return "fastPunch";
+  return null;
+}
+
+function requestAttack(fighter, kind, combo = false) {
+  if (startAttack(fighter, kind, combo)) {
+    fighter.bufferedAttack = null;
+    return true;
+  }
+  if (combo && fighter.hitstun <= 0 && fighter.attack) {
+    fighter.bufferedAttack = { kind, expiresAt: fighter.animationTime + 0.55, combo: true };
+  }
+  return false;
+}
+
+function updateFighter(fighter, opponents, rawInput, dt, world) {
   const input = rawInput ?? {};
   const previous = fighter.previousInput;
   fighter.animationTime += dt;
+  fighter.spawnProtection = Math.max(0, fighter.spawnProtection - dt);
+  if (fighter.health <= 0) {
+    fighter.previousInput = { ...input };
+    return;
+  }
   fighter.landingTimer = Math.max(0, fighter.landingTimer - dt);
   fighter.attackCooldown = Math.max(0, fighter.attackCooldown - dt);
   fighter.specialCooldown = Math.max(0, fighter.specialCooldown - dt);
@@ -151,7 +327,15 @@ function updateFighter(fighter, opponent, rawInput, dt) {
   fighter.comboTimer = Math.max(0, fighter.comboTimer - dt);
   fighter.cinematicTimer = Math.max(0, (fighter.cinematicTimer ?? 0) - dt);
   if (!fighter.comboTimer) fighter.comboHits = 0;
-  fighter.facing = opponent.x + opponent.width / 2 >= fighter.x + fighter.width / 2 ? 1 : -1;
+  if (fighter.bufferedAttack && fighter.animationTime > fighter.bufferedAttack.expiresAt) fighter.bufferedAttack = null;
+  for (const kind of COMBO_ATTACKS) {
+    const key = `${kind}Cooldown`;
+    fighter[key] = Math.max(0, (fighter[key] ?? 0) - dt);
+  }
+  const opponent = opponents
+    .filter((entry) => entry.health > 0)
+    .sort((a, b) => Math.abs(a.x + a.width / 2 - fighter.x - fighter.width / 2) - Math.abs(b.x + b.width / 2 - fighter.x - fighter.width / 2))[0];
+  if (opponent) fighter.facing = opponent.x + opponent.width / 2 >= fighter.x + fighter.width / 2 ? 1 : -1;
 
   if (!fighter.hitstun) {
     if (rising(input, previous, "jump") && fighter.grounded) {
@@ -162,12 +346,21 @@ function updateFighter(fighter, opponent, rawInput, dt) {
       fighter.dashTimer = 0.18;
       fighter.vx = fighter.facing * fighter.speed * 2.4;
     }
-    for (const [action, kind] of INPUT_ACTIONS) {
-      if (rising(input, previous, action)) {
-        if (action === "jumpAttack" && fighter.grounded) continue;
-        if (action === "sweep" && !input.crouch) continue;
-        if (action === "dashAttack" && fighter.dashTimer <= 0) continue;
-        startAttack(fighter, kind);
+    const comboAttack = findComboAttack(fighter, input, previous);
+    if (comboAttack) {
+      requestAttack(fighter, comboAttack, true);
+    } else if (fighter.bufferedAttack && !fighter.attack && fighter.animationTime <= fighter.bufferedAttack.expiresAt) {
+      if (startAttack(fighter, fighter.bufferedAttack.kind, fighter.bufferedAttack.combo)) {
+        fighter.bufferedAttack = null;
+      }
+    } else {
+      for (const [action, kind] of INPUT_ACTIONS) {
+        if (rising(input, previous, action)) {
+          if (action === "jumpAttack" && fighter.grounded) continue;
+          if (action === "sweep" && !input.crouch) continue;
+          if (action === "dashAttack" && fighter.dashTimer <= 0) continue;
+          requestAttack(fighter, kind);
+        }
       }
     }
     fighter.blocking = Boolean(input.block && !fighter.attack);
@@ -190,19 +383,34 @@ function updateFighter(fighter, opponent, rawInput, dt) {
   fighter.vy += 1200 * dt;
   fighter.x += fighter.vx * dt;
   fighter.y += fighter.vy * dt;
-  if (fighter.y + fighter.height >= WORLD.ground) {
-    fighter.y = WORLD.ground - fighter.height;
+  if (fighter.y + fighter.height >= world.ground) {
+    fighter.y = world.ground - fighter.height;
     fighter.vy = 0;
     fighter.grounded = true;
     if (!wasGrounded) fighter.landingTimer = 0.16;
   } else {
     fighter.grounded = false;
   }
-  fighter.x = Math.max(0, Math.min(WORLD.width - fighter.width, fighter.x));
+  fighter.x = Math.max(0, Math.min(world.width - fighter.width, fighter.x));
   if (fighter.hitstun) fighter.vx *= Math.max(0, 1 - 4.5 * dt);
   else if (!fighter.attack && fighter.dashTimer <= 0) fighter.vx *= Math.max(0, 1 - 6 * dt);
   fighter.stamina = Math.min(100, fighter.stamina + 12 * dt);
+  if (!fighter.attack) setEnergy(fighter, getEnergy(fighter) + 5 * dt);
   fighter.previousInput = { ...input };
+}
+
+function resolveObstacleCollision(fighter, obstacles) {
+  if (fighter.health <= 0) return;
+  for (const obstacle of obstacles) {
+    if (obstacle.health <= 0 ||
+        fighter.x + fighter.width <= obstacle.x ||
+        fighter.x >= obstacle.x + obstacle.width ||
+        fighter.y + fighter.height <= obstacle.y ||
+        fighter.y >= obstacle.y + obstacle.height) continue;
+    if (fighter.vx >= 0) fighter.x = obstacle.x - fighter.width;
+    else fighter.x = obstacle.x + obstacle.width;
+    fighter.vx = 0;
+  }
 }
 
 function attackIsActive(fighter) {
@@ -225,6 +433,63 @@ function attackExtension(fighter, spec) {
   if (elapsed < spec.startup) return smooth(elapsed / spec.startup);
   if (elapsed < spec.startup + spec.active) return 1;
   return 1 - smooth((elapsed - spec.startup - spec.active) / spec.recovery);
+}
+
+function constrainLeg(pose, side, bendDirection) {
+  const hip = pose[`hip${side}`];
+  const desired = pose[`ankle${side}`];
+  const upperLength = 13.5;
+  const lowerLength = 13.5;
+  let dx = desired.x - hip.x;
+  let dy = desired.y - hip.y;
+  let distance = Math.hypot(dx, dy);
+  const maxReach = upperLength + lowerLength - 0.1;
+  const minReach = Math.abs(upperLength - lowerLength) + 0.1;
+  const clampedDistance = clamp(distance, minReach, maxReach);
+  if (distance < 0.001) {
+    dx = 0;
+    dy = 1;
+    distance = 1;
+  }
+  const scale = clampedDistance / distance;
+  const ankle = { x: hip.x + dx * scale, y: hip.y + dy * scale };
+  const along = (upperLength ** 2 - lowerLength ** 2 + clampedDistance ** 2) / (2 * clampedDistance);
+  const height = Math.sqrt(Math.max(0, upperLength ** 2 - along ** 2));
+  const unitX = (ankle.x - hip.x) / clampedDistance;
+  const unitY = (ankle.y - hip.y) / clampedDistance;
+  pose[`knee${side}`] = {
+    x: hip.x + unitX * along - unitY * height * bendDirection,
+    y: hip.y + unitY * along + unitX * height * bendDirection,
+  };
+  pose[`ankle${side}`] = ankle;
+  pose[`foot${side}`] = { x: ankle.x + (side === "Front" ? 3 : -2), y: ankle.y + 2 };
+}
+
+function constrainArm(pose, side, bendDirection) {
+  const shoulder = pose[`shoulder${side}`];
+  const desired = pose[`hand${side}`];
+  const upperLength = 14;
+  const lowerLength = 14;
+  let dx = desired.x - shoulder.x;
+  let dy = desired.y - shoulder.y;
+  let distance = Math.hypot(dx, dy);
+  if (distance < 0.001) {
+    dx = 1;
+    dy = 0;
+    distance = 1;
+  }
+  const reach = clamp(distance, 0.2, upperLength + lowerLength - 0.1);
+  const scale = reach / distance;
+  const hand = { x: shoulder.x + dx * scale, y: shoulder.y + dy * scale };
+  const along = reach / 2;
+  const height = Math.sqrt(Math.max(0, upperLength ** 2 - along ** 2));
+  const unitX = (hand.x - shoulder.x) / reach;
+  const unitY = (hand.y - shoulder.y) / reach;
+  pose[`elbow${side}`] = {
+    x: shoulder.x + unitX * along - unitY * height * bendDirection,
+    y: shoulder.y + unitY * along + unitX * height * bendDirection,
+  };
+  pose[`hand${side}`] = hand;
 }
 
 export function getFighterPose(fighter) {
@@ -321,9 +586,10 @@ export function getFighterPose(fighter) {
     const t = fighter.attackElapsed;
     switch (fighter.attack) {
       case "lightPunch":
+      case "fastPunch":
         pose.shoulderFront.x += 2 * extend;
         pose.elbowFront = { x: 39 + 5 * extend, y: 34 };
-        pose.handFront = { x: 34 + 28 * extend, y: 37 };
+        pose.handFront = { x: 34 + (fighter.attack === "fastPunch" ? 22 : 28) * extend, y: 37 };
         pose.handBack = { x: 20, y: 35 };
         break;
       case "heavyPunch":
@@ -331,6 +597,20 @@ export function getFighterPose(fighter) {
         pose.elbowFront = { x: 41 + 8 * extend, y: 29 };
         pose.handFront = { x: 39 + 17 * extend, y: 31 - 5 * Math.sin(extend * Math.PI) };
         pose.handBack = { x: 19, y: 35 };
+        break;
+      case "hook":
+        pose.shoulderFront.x += 3 * extend;
+        pose.elbowFront = { x: 39 + 3 * extend, y: 27 - 4 * extend };
+        pose.handFront = { x: 43 + 3 * extend, y: 35 + 5 * extend };
+        pose.handBack = { x: 19, y: 35 };
+        break;
+      case "uppercut":
+      case "skyBreaker":
+        pose.shoulderFront.x += 2 * extend;
+        pose.elbowFront = { x: 37 + 4 * extend, y: 39 - 20 * extend };
+        pose.handFront = { x: 34 + 6 * extend, y: 39 - 37 * extend };
+        pose.handBack = { x: 19, y: 34 };
+        pose.head.y -= 2 * extend;
         break;
       case "dashAttack":
         pose.shoulderFront.x += 5 * extend;
@@ -346,16 +626,18 @@ export function getFighterPose(fighter) {
         pose.head.y -= 3 * extend;
         break;
       case "kick":
+      case "dragonStrike":
         pose.attackPart = "foot";
         pose.hipFront.x += 2 * extend;
         pose.kneeFront = { x: 31 + 4 * extend, y: 66 - 12 * extend };
-        pose.ankleFront = { x: 35 + 22 * extend, y: 82 - 13 * extend };
-        pose.footFront = { x: 38 + 25 * extend, y: 84 - 13 * extend };
+        pose.ankleFront = { x: 35 + 18 * extend, y: 82 - 13 * extend };
+        pose.footFront = { x: 38 + 21 * extend, y: 84 - 13 * extend };
         pose.kneeBack.y = 74;
         pose.handBack = { x: 20, y: 34 };
         pose.handFront = { x: 34, y: 33 };
         break;
       case "heavyKick":
+      case "lightningKick":
         pose.attackPart = "foot";
         pose.hipFront.x += 4 * extend;
         pose.hipBack.x -= 2 * extend;
@@ -364,6 +646,16 @@ export function getFighterPose(fighter) {
         pose.footFront = { x: 42 + 29 * extend, y: 72 - 17 * extend };
         pose.kneeBack = { x: 13, y: 75 };
         pose.handBack = { x: 19, y: 33 };
+        pose.handFront = { x: 34, y: 30 };
+        break;
+      case "shadowRush":
+        pose.attackPart = "foot";
+        pose.hipFront.x += 3 * extend;
+        pose.kneeFront = { x: 31 + 12 * extend, y: 69 - 6 * extend };
+        pose.ankleFront = { x: 35 + 19 * extend, y: 78 - 8 * extend };
+        pose.footFront = { x: 38 + 22 * extend, y: 80 - 8 * extend };
+        pose.shoulderFront.x += 3 * Math.sin(t * 11);
+        pose.handBack = { x: 18, y: 32 };
         pose.handFront = { x: 34, y: 30 };
         break;
       case "sweep":
@@ -410,6 +702,20 @@ export function getFighterPose(fighter) {
           if (fighter.characterId === "shadow") pose.torsoTop -= 2 * extend;
         }
         break;
+      case "spiritBlast":
+        pose.attackPart = "hand";
+        if (t < spec.startup) {
+          pose.handBack = { x: 19 + 6 * extend, y: 37 };
+          pose.handFront = { x: 25 + 6 * extend, y: 37 };
+          pose.elbowBack = { x: 11 + 12 * extend, y: 39 };
+          pose.elbowFront = { x: 35 - 4 * extend, y: 39 };
+        } else {
+          pose.handBack = { x: 20 + 20 * extend, y: 36 };
+          pose.handFront = { x: 34 + 25 * extend, y: 36 };
+          pose.elbowBack = { x: 16 + 5 * extend, y: 35 };
+          pose.elbowFront = { x: 39 + 4 * extend, y: 35 };
+        }
+        break;
     }
 
     if (fighter.attack === "special" && fighter.characterId === "titan") pose.attackPart = "ground";
@@ -441,6 +747,10 @@ export function getFighterPose(fighter) {
     pose.footBack = { x: 4, y: 86 };
     pose.footFront = { x: 45, y: 86 };
   }
+  constrainArm(pose, "Back", -1);
+  constrainArm(pose, "Front", 1);
+  constrainLeg(pose, "Back", -1);
+  constrainLeg(pose, "Front", 1);
   return pose;
 }
 
@@ -453,6 +763,7 @@ export function getAttackPoint(fighter) {
 
 export function getAttackHitbox(fighter) {
   if (!attackIsActive(fighter) || fighter.attackHit) return null;
+  if (fighter.attack === "spiritBlast") return null;
   const pose = getFighterPose(fighter);
   if (fighter.attack === "special" && fighter.characterId === "titan") {
     return {
@@ -474,16 +785,84 @@ export function getAttackHitbox(fighter) {
   };
 }
 
+export function getPushbox(fighter) {
+  return {
+    x: fighter.x + 4,
+    y: fighter.y + 8,
+    width: fighter.width - 8,
+    height: fighter.height - 8,
+  };
+}
+
+export function getHurtbox(fighter) {
+  const top = fighter.crouching && fighter.grounded ? 22 : 8;
+  return {
+    x: fighter.x + 5,
+    y: fighter.y + top,
+    width: fighter.width - 10,
+    height: fighter.height - top - 7,
+  };
+}
+
 function overlaps(a, b) {
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
 }
 
-function resolveHit(attacker, target) {
+function resolvePushboxes(first, second, worldWidth) {
+  if (first.health <= 0 || second.health <= 0) return;
+  const firstIsLeft = first.x + first.width / 2 <= second.x + second.width / 2;
+  const left = firstIsLeft ? first : second;
+  const right = firstIsLeft ? second : first;
+  const leftBox = getPushbox(left);
+  const rightBox = getPushbox(right);
+  const overlap = Math.min(leftBox.x + leftBox.width, rightBox.x + rightBox.width) - Math.max(leftBox.x, rightBox.x);
+  if (overlap <= 0) return;
+
+  const leftX = left.x - overlap / 2;
+  const rightX = right.x + overlap / 2;
+  if (leftX < 0) {
+    left.x = 0;
+    right.x = left.width - 8;
+  } else if (rightX + right.width > worldWidth) {
+    right.x = worldWidth - right.width;
+    left.x = right.x - left.width + 8;
+  } else {
+    left.x = leftX;
+    right.x = rightX;
+  }
+  if (left.vx > 0) left.vx = 0;
+  if (right.vx < 0) right.vx = 0;
+  left.facing = 1;
+  right.facing = -1;
+}
+
+function getHitIntent(attacker, target, match) {
+  if (attacker.health <= 0 || target.health <= 0 || target.spawnProtection > 0) return null;
+  if (!match.friendlyFire && attacker.team === target.team) return null;
   const box = getAttackHitbox(attacker);
-  if (!box || !overlaps(box, target)) return;
-  const spec = ATTACKS[attacker.attack];
-  let damage = spec.damage + attacker.damageBonus;
-  if (target.blocking && target.facing === -attacker.facing) {
+  if (!box || !overlaps(box, getHurtbox(target))) return null;
+  const kind = attacker.attack;
+  const spec = ATTACKS[kind];
+  const point = getAttackPoint(attacker);
+  return {
+    attacker,
+    target,
+    kind,
+    spec,
+    point: {
+      x: attacker.x + (attacker.facing > 0 ? point.x : attacker.width - point.x),
+      y: attacker.y + point.y,
+    },
+    targetBlocking: target.blocking,
+    targetFacing: target.facing,
+  };
+}
+
+function applyHit(intent, match) {
+  const { attacker, target, kind, spec, point, targetBlocking, targetFacing } = intent;
+  const comboScale = Math.max(0.55, 1 - Math.max(0, attacker.comboHits - 1) * 0.08);
+  let damage = Math.max(1, Math.round((spec.damage + attacker.damageBonus) * comboScale));
+  if (targetBlocking && targetFacing === -attacker.facing) {
     damage = Math.max(1, Math.floor(damage / 4));
     target.vx = attacker.facing * 65;
   } else {
@@ -492,21 +871,87 @@ function resolveHit(attacker, target) {
     target.hitstun = 0.24;
     target.blocking = false;
   }
+  const wasAlive = target.health > 0;
   target.health = Math.max(0, target.health - damage);
-  attacker.ultimateEnergy = Math.min(100, attacker.ultimateEnergy + Math.max(8, damage * 2));
+  setEnergy(attacker, getEnergy(attacker) + Math.max(8, damage * 2));
+  if (wasAlive && target.health <= 0 && match.matchMode === "team-deathmatch") {
+    target.respawnTimer = match.respawnDelay;
+    match.teamScores[attacker.team] += 1;
+  }
   attacker.attackHit = true;
   attacker.hitSerial += 1;
-  const attackPoint = getAttackPoint(attacker);
   attacker.lastHit = {
-    attack: attacker.attack,
-    point: {
-      x: attacker.x + (attacker.facing > 0 ? attackPoint.x : attacker.width - attackPoint.x),
-      y: attacker.y + attackPoint.y,
-    },
+    attack: kind,
+    point,
   };
   target.attack = null;
   attacker.comboHits += 1;
   attacker.comboTimer = 1.1;
+}
+
+function launchProjectiles(match) {
+  for (const fighter of match.fighters) {
+    const spec = ATTACKS.spiritBlast;
+    if (fighter.attack !== "spiritBlast" || fighter.projectileLaunched || fighter.attackElapsed < spec.startup) continue;
+    fighter.projectileLaunched = true;
+    const point = getAttackPoint(fighter);
+    const worldX = fighter.x + (fighter.facing > 0 ? point.x : fighter.width - point.x);
+    match.projectiles.push({
+      id: `${match.roundId}:${fighter.seat}:${fighter.attackSerial}`,
+      owner: fighter.seat,
+      x: worldX + fighter.facing * 9,
+      y: fighter.y + point.y,
+      vx: fighter.facing * 460,
+      radius: 11,
+      damage: spec.damage,
+      knockback: spec.knockback,
+      life: 1.8,
+    });
+  }
+}
+
+function updateProjectiles(match, dt) {
+  launchProjectiles(match);
+  const remaining = [];
+  for (const projectile of match.projectiles ?? []) {
+    projectile.life -= dt;
+    projectile.x += projectile.vx * dt;
+    const world = match.world ?? WORLD;
+    if (projectile.life <= 0 || projectile.x < -projectile.radius || projectile.x > world.width + projectile.radius) continue;
+    const attacker = match.fighters.find((fighter) => fighter.seat === projectile.owner);
+    if (!attacker) continue;
+    const obstacle = (match.obstacles ?? []).find((entry) => entry.health > 0 &&
+      projectile.x + projectile.radius >= entry.x &&
+      projectile.x - projectile.radius <= entry.x + entry.width &&
+      projectile.y + projectile.radius >= entry.y &&
+      projectile.y - projectile.radius <= entry.y + entry.height);
+    if (obstacle) {
+      obstacle.health = Math.max(0, obstacle.health - projectile.damage);
+      continue;
+    }
+    const target = match.fighters.find((fighter) => {
+      if (fighter.health <= 0 || fighter.spawnProtection > 0 || fighter.playerId === attacker.playerId) return false;
+      if (!match.friendlyFire && fighter.team === attacker.team) return false;
+      const hurtbox = getHurtbox(fighter);
+      const closestX = clamp(projectile.x, hurtbox.x, hurtbox.x + hurtbox.width);
+      const closestY = clamp(projectile.y, hurtbox.y, hurtbox.y + hurtbox.height);
+      return (projectile.x - closestX) ** 2 + (projectile.y - closestY) ** 2 <= projectile.radius ** 2;
+    });
+    if (target) {
+      applyHit({
+        attacker,
+        target,
+        kind: "spiritBlast",
+        spec: { ...ATTACKS.spiritBlast, damage: projectile.damage, knockback: projectile.knockback },
+        point: { x: projectile.x, y: projectile.y },
+        targetBlocking: target.blocking,
+        targetFacing: target.facing,
+      }, match);
+      continue;
+    }
+    remaining.push(projectile);
+  }
+  match.projectiles = remaining;
 }
 
 export function chooseAiInput(fighter, opponent, difficulty = "NORMAL") {
@@ -517,6 +962,7 @@ export function chooseAiInput(fighter, opponent, difficulty = "NORMAL") {
   if (distance < 45 && Math.random() < (difficulty === "HARD" ? 0.33 : 0.15)) input.block = true;
   if (distance < 104 && !fighter.attack && fighter.attackCooldown <= 0) {
     const attacks = difficulty === "HARD" ? ["lightPunch", "kick", "heavyPunch", "special"] : ["lightPunch", "kick", "heavyPunch"];
+    if (fighter.ultimateEnergy >= 40 && difficulty === "HARD") attacks.push("spiritBlast");
     if (fighter.ultimateEnergy >= 100 && difficulty === "HARD") attacks.push("ultimate");
     const selected = attacks[Math.floor(Math.random() * attacks.length)];
     input[selected] = true;
@@ -524,21 +970,84 @@ export function chooseAiInput(fighter, opponent, difficulty = "NORMAL") {
   return input;
 }
 
+function updateRespawns(match, dt, world) {
+  if (match.matchMode !== "team-deathmatch") return;
+  for (const fighter of match.fighters) {
+    if (fighter.health > 0) continue;
+    fighter.respawnTimer = Math.max(0, fighter.respawnTimer - dt);
+    if (fighter.respawnTimer > 0) continue;
+    fighter.health = 100;
+    fighter.energy = Math.max(getEnergy(fighter), 50);
+    fighter.ultimateEnergy = fighter.energy;
+    fighter.x = fighter.spawnX;
+    fighter.y = world.ground - fighter.height;
+    fighter.vx = 0;
+    fighter.vy = 0;
+    fighter.attack = null;
+    fighter.hitstun = 0;
+    fighter.spawnProtection = 1.5;
+    fighter.resultState = null;
+  }
+}
+
+function getTeamHealth(match, team) {
+  return match.fighters
+    .filter((fighter) => fighter.team === team)
+    .reduce((total, fighter) => total + fighter.health, 0);
+}
+
 export function stepMatch(match, inputA = {}, inputB = {}, dt = 1 / 60) {
   if (match.status !== "fight") return match;
-  const [first, second] = match.fighters;
-  updateFighter(first, second, inputA, dt);
-  updateFighter(second, first, inputB, dt);
-  resolveHit(first, second);
-  resolveHit(second, first);
+  const world = match.world ?? WORLD;
+  const inputs = Array.isArray(inputA) ? inputA : [inputA, inputB];
+  for (let index = 0; index < match.fighters.length; index += 1) {
+    const fighter = match.fighters[index];
+    const opponents = match.fighters.filter((entry) => entry !== fighter && (match.friendlyFire || entry.team !== fighter.team));
+    updateFighter(fighter, opponents, inputs[index] ?? {}, dt, world);
+    resolveObstacleCollision(fighter, match.obstacles ?? []);
+  }
+  for (let first = 0; first < match.fighters.length; first += 1) {
+    for (let second = first + 1; second < match.fighters.length; second += 1) {
+      resolvePushboxes(match.fighters[first], match.fighters[second], world.width);
+    }
+  }
+  const hits = [];
+  for (const attacker of match.fighters) {
+    if (attacker.health <= 0) continue;
+    const targets = match.fighters
+      .filter((target) => target !== attacker && (match.friendlyFire || target.team !== attacker.team))
+      .map((target) => ({ target, intent: getHitIntent(attacker, target, match) }))
+      .filter((entry) => entry.intent)
+      .sort((a, b) => Math.abs(a.target.x - attacker.x) - Math.abs(b.target.x - attacker.x));
+    if (targets.length) hits.push(targets[0].intent);
+  }
+  for (const hit of hits) applyHit(hit, match);
+  updateRespawns(match, dt, world);
+  updateProjectiles(match, dt);
   match.elapsed += dt;
   match.revision += 1;
   match.timer = Math.max(0, match.timer - dt);
-  if (first.health <= 0 || second.health <= 0 || match.timer <= 0) {
+  const livingTeams = [...new Set(match.fighters.filter((fighter) => fighter.health > 0).map((fighter) => fighter.team))];
+  const roundComplete = match.matchMode === "team-deathmatch"
+    ? match.timer <= 0
+    : livingTeams.length <= 1 || match.timer <= 0;
+  if (roundComplete) {
+    let winnerTeam = livingTeams.length === 1 ? livingTeams[0] : null;
+    if (winnerTeam === null) {
+      const redScore = match.teamScores.red;
+      const blueScore = match.teamScores.blue;
+      if (redScore !== blueScore) winnerTeam = redScore > blueScore ? "red" : "blue";
+      else {
+        const redHealth = getTeamHealth(match, "red");
+        const blueHealth = getTeamHealth(match, "blue");
+        winnerTeam = redHealth === blueHealth ? null : redHealth > blueHealth ? "red" : "blue";
+      }
+    }
     match.status = "finished";
-    match.winner = first.health === second.health ? null : first.health > second.health ? 0 : 1;
-    first.resultState = match.winner === 0 ? "victory" : "defeat";
-    second.resultState = match.winner === 1 ? "victory" : "defeat";
+    match.winnerTeam = winnerTeam;
+    match.winner = winnerTeam === null ? null : match.fighters.find((fighter) => fighter.team === winnerTeam)?.seat ?? null;
+    for (const fighter of match.fighters) fighter.resultState = fighter.team === winnerTeam ? "victory" : "defeat";
+    match.projectiles = [];
   }
   return match;
 }

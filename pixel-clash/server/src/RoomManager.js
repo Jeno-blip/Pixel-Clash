@@ -1,8 +1,20 @@
-import { randomInt } from "node:crypto";
+import { randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { CHARACTERS, createMatch, stepMatch } from "../../shared/combat.js";
 
 const TOKEN_PATTERN = /^[a-zA-Z0-9._-]{16,80}$/;
 const CHARACTER_IDS = new Set(["blaze", "shadow", "titan"]);
+const MATCH_FORMATS = new Set([1, 2, 3, 4, 5, 6]);
+const MAP_IDS = new Set(["neon-city", "ancient-temple", "volcanic-battleground", "frozen-kingdom", "shadow-fortress"]);
+const MATCH_MODES = new Set(["elimination", "team-deathmatch"]);
+const INPUT_FIELDS = new Set([
+  "left", "right", "jump", "crouch", "block", "dash", "lightPunch", "heavyPunch",
+  "kick", "heavyKick", "sweep", "jumpAttack", "dashAttack", "special", "ultimate",
+  "spiritBlast", "shadowRush", "skyBreaker",
+]);
+const EDGE_INPUTS = new Set([
+  "jump", "dash", "lightPunch", "heavyPunch", "kick", "heavyKick", "sweep",
+  "jumpAttack", "dashAttack", "special", "ultimate", "spiritBlast", "shadowRush", "skyBreaker",
+]);
 
 function validToken(token) {
   return typeof token === "string" && TOKEN_PATTERN.test(token);
@@ -10,6 +22,52 @@ function validToken(token) {
 
 function validCharacter(characterId) {
   return typeof characterId === "string" && CHARACTER_IDS.has(characterId);
+}
+
+function validNickname(value) {
+  return typeof value === "string" && value.trim().length >= 3 && value.trim().length <= 16 &&
+    /^[a-zA-Z0-9 _.-]+$/.test(value.trim());
+}
+
+function cleanRoomName(value) {
+  if (typeof value !== "string") return "Pixel Clash Arena";
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 32);
+  return cleaned || "Pixel Clash Arena";
+}
+
+function makePassword(password) {
+  if (password === undefined || password === "") return null;
+  if (typeof password !== "string") return undefined;
+  if (password.length > 64) return undefined;
+  const salt = randomBytes(16);
+  return { salt, hash: scryptSync(password, salt, 32) };
+}
+
+function passwordMatches(credentials, password) {
+  if (!credentials) return !password;
+  if (typeof password !== "string" || password.length > 64) return false;
+  const candidate = scryptSync(password, credentials.salt, 32);
+  return timingSafeEqual(credentials.hash, candidate);
+}
+
+function normalizeSettings(value = {}) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) value = {};
+  const format = MATCH_FORMATS.has(value.format) ? value.format : 1;
+  return {
+    roomName: cleanRoomName(value.roomName),
+    format,
+    maxPlayers: format * 2,
+    mapId: MAP_IDS.has(value.mapId) ? value.mapId : "neon-city",
+    durationSeconds: Number.isInteger(value.durationSeconds) && value.durationSeconds >= 60 && value.durationSeconds <= 600
+      ? value.durationSeconds
+      : 180,
+    friendlyFire: Boolean(value.friendlyFire),
+    allowSpectators: value.allowSpectators !== false,
+    mode: MATCH_MODES.has(value.mode) ? value.mode : "elimination",
+    respawnDelay: Number.isInteger(value.respawnDelay) && value.respawnDelay >= 1 && value.respawnDelay <= 15
+      ? value.respawnDelay
+      : 5,
+  };
 }
 
 function sanitizeCosmetics(value = {}, characterId = "blaze") {
@@ -27,15 +85,19 @@ function sanitizeCosmetics(value = {}, characterId = "blaze") {
   };
 }
 
-function makePlayer(socket, token, characterId, seat, cosmetics) {
+function makePlayer(socket, token, characterId, seat, cosmetics, name, team) {
   return {
     token,
+    playerId: randomUUID(),
+    name,
     socketId: socket.id,
     connected: true,
     characterId: validCharacter(characterId) ? characterId : "blaze",
     ready: false,
     input: {},
+    pendingActions: new Set(),
     seat,
+    team,
     cosmetics: sanitizeCosmetics(cosmetics, characterId),
   };
 }
@@ -50,9 +112,14 @@ export class RoomManager {
     this.quickMatchRoom = null;
   }
 
-  create(socket, { token, characterId, cosmetics } = {}) {
+  create(socket, { token, characterId, cosmetics, name, settings = {} } = {}) {
     if (!validToken(token)) return { ok: false, error: "Invalid player session. Refresh and try again." };
     if (this.findPlayerByToken(token)) return { ok: false, error: "This player session is already in a room." };
+    if (!validNickname(name)) return { ok: false, error: "Nickname must be 3-16 characters using letters, numbers, spaces, dots, underscores, or hyphens." };
+    const roomSettings = settings && typeof settings === "object" && !Array.isArray(settings) ? settings : {};
+    const options = normalizeSettings(roomSettings);
+    const password = makePassword(roomSettings.password);
+    if (password === undefined) return { ok: false, error: "Room passwords must be 64 characters or fewer." };
     let code;
     for (let attempt = 0; attempt < 8; attempt += 1) {
       code = this.codeGenerator();
@@ -63,7 +130,10 @@ export class RoomManager {
     const now = this.now();
     const room = {
       code,
-      players: [makePlayer(socket, token, characterId, 0, cosmetics)],
+      players: [makePlayer(socket, token, characterId, 0, cosmetics, name.trim(), "red")],
+      hostPlayerId: null,
+      settings: options,
+      password,
       status: "waiting",
       createdAt: now,
       expiresAt: now + 15 * 60_000,
@@ -76,39 +146,46 @@ export class RoomManager {
       match: null,
       rematchVotes: new Set(),
     };
+    room.hostPlayerId = room.players[0].playerId;
     this.rooms.set(code, room);
     this.attach(socket, room);
     this.broadcastRoom(room);
     return { ok: true, roomCode: code, seat: 0 };
   }
 
-  join(socket, { token, characterId, roomCode, cosmetics } = {}) {
+  join(socket, { token, characterId, roomCode, cosmetics, name, password = "" } = {}) {
     if (!validToken(token)) return { ok: false, error: "Invalid player session. Refresh and try again." };
     if (this.findPlayerByToken(token)) return { ok: false, error: "This player session is already in a room." };
+    if (!validNickname(name)) return { ok: false, error: "Nickname must be 3-16 characters using letters, numbers, spaces, dots, underscores, or hyphens." };
     if (typeof roomCode !== "string" || !/^PX-\d{5}$/.test(roomCode.trim().toUpperCase())) {
       return { ok: false, error: "Enter a valid room code, such as PX-72841." };
     }
     const room = this.rooms.get(roomCode.trim().toUpperCase());
     if (!room || this.now() >= room.expiresAt) return { ok: false, error: "Room not found or expired." };
-    if (!room.players[0]?.connected) return { ok: false, error: "Room host is reconnecting. Please try again shortly." };
-    if (room.status !== "waiting" || room.players.length >= 2) return { ok: false, error: "This room is full or the match has started." };
-    room.players.push(makePlayer(socket, token, characterId, 1, cosmetics));
+    if (!["waiting", "lobby"].includes(room.status) || room.players.length >= room.settings.maxPlayers) {
+      return { ok: false, error: "This room is full or the match has started." };
+    }
+    if (!passwordMatches(room.password, password)) return { ok: false, error: "Incorrect room password." };
+    const redCount = room.players.filter((player) => player.team === "red").length;
+    const blueCount = room.players.length - redCount;
+    const team = redCount <= blueCount ? "red" : "blue";
+    room.players.push(makePlayer(socket, token, characterId, room.players.length, cosmetics, name.trim(), team));
     room.status = "lobby";
     room.expiresAt = this.now() + 15 * 60_000;
     this.attach(socket, room);
     this.broadcastRoom(room);
-    return { ok: true, roomCode: room.code, seat: 1 };
+    return { ok: true, roomCode: room.code, seat: room.players.length - 1 };
   }
 
-  quickMatch(socket, { token, characterId, cosmetics } = {}) {
+  quickMatch(socket, { token, characterId, cosmetics, name } = {}) {
     const queued = this.quickMatchRoom && this.rooms.get(this.quickMatchRoom);
     if (queued && queued.status === "waiting" && queued.players.length === 1 && queued.players[0].connected) {
-      const result = this.join(socket, { token, characterId, cosmetics, roomCode: queued.code });
+      const result = this.join(socket, { token, characterId, cosmetics, name, roomCode: queued.code });
       if (result.ok) this.quickMatchRoom = null;
       return result;
     }
     if (queued) this.destroy(queued);
-    const result = this.create(socket, { token, characterId, cosmetics });
+    const result = this.create(socket, { token, characterId, cosmetics, name });
     if (result.ok) this.quickMatchRoom = result.roomCode;
     return result;
   }
@@ -121,6 +198,50 @@ export class RoomManager {
     player.characterId = characterId;
     player.cosmetics = sanitizeCosmetics(cosmetics, characterId);
     player.ready = false;
+    if (room.status === "countdown") {
+      room.status = "lobby";
+      room.countdownEndsAt = 0;
+    }
+    this.broadcastRoom(room);
+    return { ok: true };
+  }
+
+  setTeam(socket, team) {
+    const { room, player } = this.getPlayer(socket.id);
+    if (!room || !player) return { ok: false, error: "You are not in a room." };
+    if (!["red", "blue"].includes(team)) return { ok: false, error: "Choose Team Red or Team Blue." };
+    if (!["waiting", "lobby"].includes(room.status)) return { ok: false, error: "Teams are locked after the match starts." };
+    player.team = team;
+    player.ready = false;
+    if (room.status === "countdown") {
+      room.status = "lobby";
+      room.countdownEndsAt = 0;
+    }
+    this.broadcastRoom(room);
+    return { ok: true };
+  }
+
+  setSettings(socket, value) {
+    const { room, player } = this.getPlayer(socket.id);
+    if (!room || !player) return { ok: false, error: "You are not in a room." };
+    if (player.playerId !== room.hostPlayerId) return { ok: false, error: "Only the room host can change settings." };
+    if (!["waiting", "lobby"].includes(room.status)) return { ok: false, error: "Room settings are locked after the match starts." };
+    if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, error: "Invalid room settings." };
+    const settings = normalizeSettings({ ...room.settings, ...value });
+    if (room.players.length > settings.maxPlayers) return { ok: false, error: "The selected format cannot hold the current players." };
+    let password = room.password;
+    if (Object.prototype.hasOwnProperty.call(value, "password")) {
+      password = makePassword(value.password);
+      if (password === undefined) return { ok: false, error: "Room passwords must be 64 characters or fewer." };
+    }
+    room.settings = settings;
+    room.password = password;
+    room.players.forEach((entry) => { entry.ready = false; });
+    if (room.status === "countdown") {
+      room.status = "lobby";
+      room.countdownEndsAt = 0;
+    }
+    if (room.players.length === 1) room.status = "waiting";
     this.broadcastRoom(room);
     return { ok: true };
   }
@@ -128,10 +249,19 @@ export class RoomManager {
   setReady(socket, ready) {
     const { room, player } = this.getPlayer(socket.id);
     if (!room || !player) return { ok: false, error: "You are not in a room." };
-    if (room.players.length !== 2 || !["lobby", "countdown"].includes(room.status)) {
+    if (room.players.length < 2 || !["lobby", "countdown"].includes(room.status)) {
       return { ok: false, error: "Waiting for another player to join." };
     }
     player.ready = Boolean(ready);
+    if (player.ready) {
+      const redCount = room.players.filter((entry) => entry.team === "red").length;
+      const blueCount = room.players.length - redCount;
+      if (redCount > room.settings.format || blueCount > room.settings.format || Math.abs(redCount - blueCount) > 1) {
+        player.ready = false;
+        this.broadcastRoom(room);
+        return { ok: false, error: "Teams must be balanced before the match can start." };
+      }
+    }
     if (!player.ready && room.status === "countdown") {
       room.status = "lobby";
       room.countdownEndsAt = 0;
@@ -146,12 +276,14 @@ export class RoomManager {
   setInput(socket, input) {
     const { room, player } = this.getPlayer(socket.id);
     if (!room || !player || room.status !== "fight") return { ok: false, error: "No active match." };
-    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length > 16) {
+    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length > INPUT_FIELDS.size) {
       return { ok: false, error: "Invalid input packet." };
     }
-    const allowed = new Set(["left", "right", "jump", "crouch", "block", "dash", "lightPunch", "heavyPunch", "kick", "heavyKick", "sweep", "jumpAttack", "dashAttack", "special", "ultimate"]);
     for (const [key, value] of Object.entries(input)) {
-      if (!allowed.has(key) || typeof value !== "boolean") return { ok: false, error: "Invalid input packet." };
+      if (!INPUT_FIELDS.has(key) || typeof value !== "boolean") return { ok: false, error: "Invalid input packet." };
+    }
+    for (const key of EDGE_INPUTS) {
+      if (input[key] && !player.input[key]) player.pendingActions.add(key);
     }
     player.input = { ...input };
     return { ok: true };
@@ -220,6 +352,10 @@ export class RoomManager {
     player.socketId = null;
     player.reconnectExpiresAt = this.now() + 20_000;
     player.input = {};
+    player.pendingActions.clear();
+    if (room.hostPlayerId === player.playerId) {
+      room.hostPlayerId = room.players.find((entry) => entry.connected)?.playerId ?? player.playerId;
+    }
     if (["fight", "countdown"].includes(room.status)) {
       room.pausedFrom = room.status;
       room.status = "paused";
@@ -244,12 +380,33 @@ export class RoomManager {
         continue;
       }
       if (room.status === "countdown" && now >= room.countdownEndsAt) {
+        const redCount = room.players.filter((player) => player.team === "red").length;
+        const blueCount = room.players.length - redCount;
+        if (!room.players.every((player) => player.ready && player.connected) ||
+            redCount > room.settings.format || blueCount > room.settings.format ||
+            Math.abs(redCount - blueCount) > 1) {
+          room.status = "lobby";
+          room.countdownEndsAt = 0;
+          this.broadcastRoom(room);
+          continue;
+        }
         room.status = "fight";
         room.match = createMatch({
           mode: "online",
-          characterA: room.players[0].characterId,
-          characterB: room.players[1].characterId,
-          names: ["PLAYER 1", "PLAYER 2"],
+          players: room.players.map((player) => ({
+            seat: player.seat,
+            playerId: player.playerId,
+            name: player.name,
+            characterId: player.characterId,
+            team: player.team,
+            cosmetics: player.cosmetics,
+          })),
+          format: room.settings.format,
+          mapId: room.settings.mapId,
+          durationSeconds: room.settings.durationSeconds,
+          friendlyFire: room.settings.friendlyFire,
+          matchMode: room.settings.mode,
+          respawnDelay: room.settings.respawnDelay,
         });
         room.match.roundId = ++room.matchRound;
         room.match.fighters.forEach((fighter, index) => {
@@ -264,7 +421,13 @@ export class RoomManager {
       } else if (room.status === "fight") {
         const dt = Math.min(0.05, Math.max(0, (now - room.lastTickAt) / 1000));
         room.lastTickAt = now;
-        stepMatch(room.match, room.players[0].input, room.players[1].input, dt);
+        const tickInputs = room.players.map((player) => {
+          const input = { ...player.input };
+          for (const action of player.pendingActions) input[action] = true;
+          return input;
+        });
+        stepMatch(room.match, tickInputs, {}, dt);
+        room.players.forEach((player) => player.pendingActions.clear());
         if (now - room.lastBroadcastAt >= 33) {
           room.lastBroadcastAt = now;
           this.io.to(room.code).emit("match:state", room.match);
@@ -282,11 +445,24 @@ export class RoomManager {
   snapshot(room) {
     return {
       roomCode: room.code,
+      roomName: room.settings.roomName,
+      hostPlayerId: room.hostPlayerId,
+      format: room.settings.format,
+      maxPlayers: room.settings.maxPlayers,
+      mapId: room.settings.mapId,
+      durationSeconds: room.settings.durationSeconds,
+      friendlyFire: room.settings.friendlyFire,
+      allowSpectators: room.settings.allowSpectators,
+      mode: room.settings.mode,
+      hasPassword: Boolean(room.password),
       status: room.status,
       countdownEndsAt: room.countdownEndsAt,
       players: room.players.map((player, index) => ({
         seat: index,
-        name: `PLAYER ${index + 1}`,
+        playerId: player.playerId,
+        name: player.name,
+        team: player.team,
+        isHost: player.playerId === room.hostPlayerId,
         characterId: player.characterId,
         cosmetics: player.cosmetics,
         ready: player.ready,
