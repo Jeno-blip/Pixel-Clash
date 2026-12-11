@@ -388,6 +388,7 @@ function updateFighter(fighter, opponent, rawInput, dt, world, platforms = []) {
   if (!fighter.hitstun) {
   const jumpPressed = rising(input, previous, "jump");
   const dropPressed = rising(input, previous, "dropDown") ||
+    (rising(input, previous, "crouch") && fighter.currentPlatformId !== null) ||
     (input.crouch && jumpPressed) ||
     (input.crouch && rising(input, previous, "block"));
   if (fighter.grounded) {

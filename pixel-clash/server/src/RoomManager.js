@@ -14,7 +14,7 @@ const INPUT_FIELDS = new Set([
   "ultimate", "spiritBlast", "shadowRush", "skyBreaker", "dropDown",
 ]);
 const EDGE_INPUTS = new Set([
-  "jump", "dash", "lightPunch", "heavyPunch", "kick", "heavyKick", "sweep",
+  "jump", "crouch", "dash", "lightPunch", "heavyPunch", "kick", "heavyKick", "sweep",
   "jumpAttack", "dashAttack", "special", "secondarySpecial", "ultimate", "spiritBlast",
   "shadowRush", "skyBreaker", "dropDown",
 ]);

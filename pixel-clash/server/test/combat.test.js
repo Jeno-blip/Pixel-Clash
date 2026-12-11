@@ -179,6 +179,80 @@ test("dedicated drop key and crouch-plus-block drop through one-way platforms", 
   }
 });
 
+test("S drops from elevated platforms, lands on lower platforms, and crouches on ground", () => {
+  const match = createMatch({
+    players: [
+      { seat: 0, name: "Platform Fighter", team: "red" },
+      { seat: 1, name: "Opponent", team: "blue" },
+    ],
+    format: 1,
+  });
+  const fighter = match.fighters[0];
+  const upper = match.platforms.find((entry) => entry.id === "top-left");
+  const lower = match.platforms.find((entry) => entry.id === "middle-left");
+  fighter.x = upper.x + 24;
+  fighter.y = upper.y - fighter.height;
+  fighter.grounded = true;
+  fighter.currentPlatformId = upper.id;
+
+  stepMatch(match, [{ crouch: true }, {}], {}, 1 / 60);
+  assert.equal(fighter.grounded, false);
+  assert.equal(fighter.dropThroughPlatformId, upper.id);
+  for (let frame = 0; frame < 60 && !fighter.grounded; frame += 1) {
+    stepMatch(match, [{}, {}], {}, 1 / 60);
+  }
+  assert.equal(fighter.grounded, true);
+  assert.equal(fighter.currentPlatformId, lower.id);
+
+  const groundMatch = createMatch();
+  const groundFighter = groundMatch.fighters[0];
+  stepMatch(groundMatch, [{ crouch: true }, {}], {}, 1 / 60);
+  assert.equal(groundFighter.grounded, true);
+  assert.equal(groundFighter.crouching, true);
+  assert.equal(groundFighter.currentPlatformId, null);
+});
+
+test("100 alternating movement and skill inputs keep combat state bounded", () => {
+  const match = createMatch();
+  const fighter = match.fighters[0];
+
+  for (let frame = 0; frame < 100; frame += 1) {
+    stepMatch(match, [{
+      right: frame % 2 === 0,
+      left: frame % 2 === 1,
+      special: frame % 2 === 0,
+      lightPunch: frame % 4 === 0,
+    }, {}], {}, 1 / 60);
+    assert.ok(Number.isFinite(fighter.x));
+    assert.ok(fighter.x >= 0 && fighter.x <= match.world.width - fighter.width);
+    assert.ok(fighter.energy >= 0 && fighter.energy <= 100);
+    assert.ok(fighter.stamina >= 0 && fighter.stamina <= 100);
+  }
+});
+
+test("repeated Spirit Blast input respects cooldown and energy cost", () => {
+  const match = createMatch();
+  const fighter = match.fighters[0];
+  fighter.energy = 100;
+  fighter.ultimateEnergy = 100;
+
+  stepMatch(match, [{ spiritBlast: true }, {}], {}, 1 / 60);
+  assert.equal(fighter.energy, 60);
+  for (let frame = 1; frame < 100; frame += 1) {
+    stepMatch(match, [{ spiritBlast: frame % 2 === 0 }, {}], {}, 1 / 60);
+  }
+  assert.equal(fighter.attackSerial, 1);
+  assert.ok(fighter.energy >= 60 && fighter.energy <= 100);
+
+  for (let frame = 100; frame <= 360; frame += 1) {
+    stepMatch(match, [{}, {}], {}, 1 / 60);
+  }
+  stepMatch(match, [{ spiritBlast: true }, {}], {}, 1 / 60);
+
+  assert.equal(fighter.attackSerial, 2);
+  assert.ok(fighter.energy >= 0 && fighter.energy < 70);
+});
+
 test("ground, middle, and upper platform routes are reachable with successive jumps", () => {
   const match = createMatch({
     players: [

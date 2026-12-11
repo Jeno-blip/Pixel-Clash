@@ -18,9 +18,10 @@ the client renders large arenas with a player-follow camera and minimap.
 Online camera framing adapts to team size, with Near/Normal/Wide zoom,
 Follow/Combat/Wide focus, off-screen teammate/enemy indicators, and a minimap
 that marks platforms and the current camera view. Jump over opponents with
-`W` plus `A`/`D`; press `S+W` while standing on a platform to drop through it.
-The default `X` drop key can be changed to `C` or Arrow Down in Settings;
-`S+Space` is also an alternative on a platform. Touch controls include a
+`W` plus `A`/`D`; press `S` while standing on a one-way platform to drop through
+it (S crouches on the main ground). The default `X` drop key can be changed to
+`C` or Arrow Down in Settings; `S+W` and `S+Space` are also alternatives.
+Touch controls include a
 dedicated Drop button.
 Developers can toggle the diagnostics panel with `F3` and collision boxes
 with `F4`.

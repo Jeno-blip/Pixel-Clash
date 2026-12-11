@@ -961,7 +961,7 @@ function App() {
               <option value="X">X</option><option value="C">C</option><option value="ARROWDOWN">ARROW DOWN</option>
             </select>
           </label>
-          <p className="muted">Use this key while standing on a platform to drop through it. S+W and S+Space also work as alternatives.</p>
+          <p className="muted">Press S while standing on a platform to drop through it; S crouches on the ground. This key and S+W/S+Space are alternative drop controls.</p>
           <div className="section-label">AUDIO MIX</div>
           {([
             ["masterVolume", "MASTER"],
@@ -997,7 +997,7 @@ function App() {
             setAudioEnabled(enabled);
             if (enabled) audioManager.playUi("confirm");
           }}>ENABLE AUDIO</button>
-          <p className="muted">{audioEnabled ? "Audio is enabled." : "Audio starts after your first interaction. Your mix settings are saved on this device."}</p>
+          <p className="muted">{audioEnabled ? "Audio is enabled." : audioManager.lastError ? "Audio could not start. Check browser audio permissions and try again." : "Audio starts after your first interaction. Your mix settings are saved on this device."}</p>
           <div className="section-label">CAMERA</div>
           <label className="field-label">CAMERA DISTANCE
             <select value={profile.cameraZoom} onChange={(event) => patchProfile({ cameraZoom: event.target.value as Profile["cameraZoom"] })}>
@@ -1009,7 +1009,7 @@ function App() {
               <option value="follow">FOLLOW ME</option><option value="combat">COMBAT FOCUS</option><option value="wide">WIDE ARENA</option>
             </select>
           </label>
-          <p className="muted">Keyboard: A/D move · W jump · S+W drop through platforms · {profile.dropDownKey === "ARROWDOWN" ? "Arrow Down" : profile.dropDownKey} drop key · Space block · J/K/L attack · U/I abilities · F3 debug · F4 colliders.</p>
+          <p className="muted">Keyboard: A/D move · W jump · S crouch/drop through platforms · {profile.dropDownKey === "ARROWDOWN" ? "Arrow Down" : profile.dropDownKey} drop key · Space block · J/K/L attack · U/I abilities · F3 debug · F4 colliders.</p>
           <button className="back-button" onClick={() => setPage("menu")}>← BACK TO MAIN MENU</button>
         </section>
       )}

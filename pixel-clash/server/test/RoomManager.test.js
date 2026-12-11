@@ -238,6 +238,42 @@ test("brief attack input pulses survive until the next authoritative tick", () =
   assert.equal(room.players[0].pendingActions.size, 0);
 });
 
+test("a brief S press is buffered and broadcast as an authoritative platform drop", () => {
+  let now = 6_000;
+  const io = new FakeIo();
+  const manager = new RoomManager(io, {
+    now: () => now,
+    codeGenerator: () => "PX-22222",
+  });
+  const first = fakeSocket("drop-host");
+  const second = fakeSocket("drop-guest");
+  manager.create(first, { token: "drop-player-token-001", name: "Drop One" });
+  manager.join(second, { token: "drop-player-token-002", name: "Drop Two", roomCode: "PX-22222" });
+  manager.setReady(first, true);
+  manager.setReady(second, true);
+  now += 3_100;
+  manager.tick();
+
+  const room = manager.rooms.get("PX-22222");
+  const fighter = room.match.fighters[0];
+  const platform = room.match.platforms.find((entry) => entry.id === "top-left");
+  fighter.x = platform.x + 24;
+  fighter.y = platform.y - fighter.height;
+  fighter.grounded = true;
+  fighter.currentPlatformId = platform.id;
+  manager.setInput(first, { crouch: true });
+  manager.setInput(first, { crouch: false });
+  assert.equal(room.players[0].pendingActions.has("crouch"), true);
+
+  now += 34;
+  manager.tick();
+
+  assert.equal(fighter.grounded, false);
+  assert.equal(fighter.dropThroughPlatformId, platform.id);
+  const snapshots = io.events.filter((event) => event.event === "match:state");
+  assert.equal(snapshots.at(-1).payload.fighters[0].dropThroughPlatformId, platform.id);
+});
+
 test("disconnected players can resume their seat during the grace period", () => {
   let now = 2_000;
   const manager = new RoomManager(new FakeIo(), {

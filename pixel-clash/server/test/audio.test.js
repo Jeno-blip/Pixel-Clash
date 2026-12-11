@@ -86,6 +86,32 @@ test("audio unlocks on demand and caches generated effects", async () => {
   assert.equal(context.bufferCount, 1);
 });
 
+test("simultaneous user gestures share one lazy audio-context startup", async () => {
+  const context = new FakeAudioContext();
+  let contextCreations = 0;
+  const manager = new AudioManager(() => {
+    contextCreations += 1;
+    return context;
+  });
+
+  assert.equal(contextCreations, 0);
+  const results = await Promise.all([manager.unlock(), manager.unlock(), manager.unlock()]);
+
+  assert.deepEqual(results, [true, true, true]);
+  assert.equal(contextCreations, 1);
+  assert.equal(manager.isUnlocked, true);
+});
+
+test("audio initialization failures are reported without leaving a partial context", async () => {
+  const context = new FakeAudioContext();
+  context.createGain = () => { throw new Error("gain unavailable"); };
+  const manager = new AudioManager(() => context);
+
+  assert.equal(await manager.unlock(), false);
+  assert.equal(manager.isUnlocked, false);
+  assert.match(manager.lastError.message, /gain unavailable/);
+});
+
 test("UI sounds and combat sounds use independently controlled audio buses", async () => {
   const { context, manager } = createManager();
   await manager.unlock();

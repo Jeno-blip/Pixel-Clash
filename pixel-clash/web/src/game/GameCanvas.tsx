@@ -70,6 +70,7 @@ export default function GameCanvas({
     });
     return () => {
       sceneRef.current = null;
+      scene.dispose();
       game.destroy(true);
     };
   }, [mode, characterId, JSON.stringify(cosmetics), dropDownKey, stage, socket, seat, quality, difficulty, cameraZoom, cameraMode]);

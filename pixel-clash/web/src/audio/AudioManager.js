@@ -149,6 +149,7 @@ export class AudioManager {
     this.voiceIndices = { effects: 0, ui: 0 };
     this.throttles = new Map();
     this.lastError = null;
+    this.unlockPromise = null;
   }
 
   get isUnlocked() {
@@ -156,23 +157,47 @@ export class AudioManager {
   }
 
   async unlock() {
+    if (!this.unlockPromise) this.unlockPromise = this.#unlock();
+    const pendingUnlock = this.unlockPromise;
+    try {
+      return await pendingUnlock;
+    } finally {
+      if (this.unlockPromise === pendingUnlock) this.unlockPromise = null;
+    }
+  }
+
+  async #unlock() {
     if (!this.context) {
+      let context;
       try {
-        this.context = this.contextFactory();
+        context = this.contextFactory();
+        if (!context) {
+          this.lastError = new Error("Web Audio API is unavailable.");
+          return false;
+        }
+        const masterNode = context.createGain();
+        const musicNode = context.createGain();
+        const effectsNode = context.createGain();
+        const uiNode = context.createGain();
+        musicNode.connect(masterNode);
+        effectsNode.connect(masterNode);
+        uiNode.connect(masterNode);
+        masterNode.connect(context.destination);
+        this.context = context;
+        this.masterNode = masterNode;
+        this.musicNode = musicNode;
+        this.effectsNode = effectsNode;
+        this.uiNode = uiNode;
+        this.#applySettings();
       } catch (error) {
         this.lastError = error;
+        this.context = null;
+        this.masterNode = null;
+        this.musicNode = null;
+        this.effectsNode = null;
+        this.uiNode = null;
         return false;
       }
-      if (!this.context) return false;
-      this.masterNode = this.context.createGain();
-      this.musicNode = this.context.createGain();
-      this.effectsNode = this.context.createGain();
-      this.uiNode = this.context.createGain();
-      this.musicNode.connect(this.masterNode);
-      this.effectsNode.connect(this.masterNode);
-      this.uiNode.connect(this.masterNode);
-      this.masterNode.connect(this.context.destination);
-      this.#applySettings();
     }
 
     if (this.context.state === "suspended") {
@@ -183,7 +208,10 @@ export class AudioManager {
         return false;
       }
     }
-    if (!this.isUnlocked) return false;
+    if (!this.isUnlocked) {
+      this.lastError = new Error("Audio context did not enter the running state.");
+      return false;
+    }
     this.lastError = null;
     if (this.desiredTrack && !this.musicSource) this.#startMusic(this.desiredTrack, this.transitionId);
     return true;

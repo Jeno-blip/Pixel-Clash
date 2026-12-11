@@ -15,6 +15,7 @@ import {
 } from "../../../shared/combat.js";
 import { calculateCameraFrame, getOffscreenIndicator, worldToMinimap } from "../../../shared/camera.js";
 import { audioManager } from "../audio/AudioManager.js";
+import { processHealthChanges, shakeDamageCamera } from "./healthEffects.js";
 
 type GameMode = "solo" | "adventure" | "training" | "online";
 type Cosmetics = {
@@ -96,9 +97,17 @@ export class PixelClashScene extends Phaser.Scene {
   private audioRoundId = 0;
   private networkMessage = "";
   private roomStatus = "";
+  private disposed = false;
+  private networkEventCount = 0;
+  private networkEventRate = 0;
+  private networkRateSampleAt = 0;
   private readonly onRemoteState = (state: any) => {
+    if (!this.isSceneLive() || !Array.isArray(state?.fighters) || !state.fighters.length ||
+        !state.fighters.every((fighter: any) => Number.isFinite(fighter?.seat) &&
+          Number.isFinite(fighter?.health) && Number.isFinite(fighter?.x) && Number.isFinite(fighter?.y))) return;
     const hasAuthoritativeMatch = (this.match?.world?.width ?? 0) > WORLD.width;
     if (hasAuthoritativeMatch && !isNewerMatchSnapshot(this.match, state)) return;
+    this.networkEventCount += 1;
     const previousLocalIndex = this.localIndex(this.match);
     const incomingLocalIndex = this.localIndex(state);
     const previousLocalX = this.match?.fighters?.[previousLocalIndex]?.x;
@@ -138,14 +147,17 @@ export class PixelClashScene extends Phaser.Scene {
     this.reportResult();
   };
   private readonly onRoomUpdate = (room: { status?: string }) => {
+    if (!this.isSceneLive()) return;
     this.roomStatus = room.status ?? "";
     if (this.roomStatus === "paused") this.networkMessage = "OPPONENT DISCONNECTED - WAITING TO RECONNECT";
     else if (this.roomStatus === "fight") this.networkMessage = "";
   };
   private readonly onRoomNotice = (notice: { message?: string }) => {
+    if (!this.isSceneLive()) return;
     this.networkMessage = notice.message ?? "";
   };
   private readonly onSkillPointerDown = (pointer: Phaser.Input.Pointer) => {
+    if (!this.isSceneLive()) return;
     const startX = 248;
     const y = 482;
     const width = 108;
@@ -170,6 +182,7 @@ export class PixelClashScene extends Phaser.Scene {
   }
 
   create() {
+    if (this.disposed) return;
     this.graphics = this.add.graphics().setDepth(1);
     this.hud = this.add.graphics().setDepth(5);
     this.banner = this.add.text(WORLD.width / 2, 112, "", {
@@ -219,6 +232,7 @@ export class PixelClashScene extends Phaser.Scene {
   }
 
   update(_time: number, deltaMs: number) {
+    if (!this.isSceneLive()) return;
     const dt = Math.min(deltaMs / 1000, 0.05);
     this.elapsed += dt;
     if (Phaser.Input.Keyboard.JustDown(this.keys.debugOverlay)) {
@@ -300,7 +314,7 @@ export class PixelClashScene extends Phaser.Scene {
 
   private configureCamera() {
     const camera = this.cameras?.main;
-    if (!this.match?.world || !this.cameraTarget || !camera) return;
+    if (!this.isSceneLive() || !this.match?.world || !this.cameraTarget || !camera) return;
     const { width, height } = this.match.world;
     camera.setBounds(0, 0, width, height);
     const shouldFollow = this.options.mode === "online" && (width > WORLD.width || height > WORLD.height);
@@ -464,7 +478,7 @@ export class PixelClashScene extends Phaser.Scene {
   private sendInput(input: Record<string, boolean>) {
     if (!this.options.socket?.connected) return;
     const serialized = JSON.stringify(input);
-    const pressedAction = ["lightPunch", "heavyPunch", "kick", "heavyKick", "sweep", "jumpAttack", "dashAttack", "special", "secondarySpecial", "ultimate", "spiritBlast", "shadowRush", "skyBreaker"].some((key) => input[key]);
+    const pressedAction = ["crouch", "lightPunch", "heavyPunch", "kick", "heavyKick", "sweep", "jumpAttack", "dashAttack", "special", "secondarySpecial", "ultimate", "spiritBlast", "shadowRush", "skyBreaker"].some((key) => input[key]);
     if (serialized !== this.lastInputSent && (pressedAction || performance.now() - this.lastInputSentAt > 30)) {
       this.options.socket.emit("room:input", { input });
       this.lastInputSent = serialized;
@@ -484,7 +498,9 @@ export class PixelClashScene extends Phaser.Scene {
       -16,
       Math.min(16, this.localPredictionOffset * Math.exp(-4 * dt)),
     );
-    if (input.jump && fighter.grounded && this.localJumpVelocity === 0) this.localJumpVelocity = -480;
+    if ((input.dropDown || input.crouch) && fighter.grounded && fighter.currentPlatformId &&
+        !fighter.hitstun && this.localJumpVelocity === 0) this.localJumpVelocity = 60;
+    else if (input.jump && fighter.grounded && this.localJumpVelocity === 0) this.localJumpVelocity = -480;
     if (this.localJumpVelocity !== 0) {
       this.localPredictionOffsetY += this.localJumpVelocity * dt;
       this.localJumpVelocity += 1200 * dt;
@@ -501,28 +517,25 @@ export class PixelClashScene extends Phaser.Scene {
     this.nextPingAt = this.elapsed + 3;
     const startedAt = performance.now();
     socket.emit("room:ping", {}, (response: { ok?: boolean }) => {
-      if (response?.ok && socket.connected) this.pingMs = Math.round(performance.now() - startedAt);
+      if (this.isSceneLive() && response?.ok && socket.connected) {
+        this.pingMs = Math.round(performance.now() - startedAt);
+      }
     });
   }
 
   private observeHealth() {
     const fighters = this.match?.fighters;
-    if (!fighters) return;
-    fighters.forEach((fighter: any, index: number) => {
-      const before = this.previousHealth[index];
-      if (before !== undefined && fighter.health < before) {
-        const damage = before - fighter.health;
-        const hit = fighter.lastDamage?.point;
-        const attack = fighter.lastDamage?.attack;
-        const attacker = fighters.find((entry: any) => entry.seat === fighter.lastDamage?.attackerSeat);
-        const color = attack === "kick" || attack === "heavyKick" ||
-          attack === "sweep" || attack === "jumpAttack"
-          ? 0xffcb71
-          : attacker?.characterId === "blaze" && attack === "special" ? 0xff8346 : 0x9feaff;
-        this.burst(hit?.x ?? fighter.x + fighter.width / 2, hit?.y ?? fighter.y + fighter.height / 2, color, 12, damage);
-        this.cameras.main.shake(95, 0.003 + Math.min(damage, 30) * 0.00015);
-      }
-      this.previousHealth[index] = fighter.health;
+    if (!Array.isArray(fighters)) return;
+    processHealthChanges(fighters, this.previousHealth, (fighter: any, damage: number) => {
+      const hit = fighter.lastDamage?.point;
+      const attack = fighter.lastDamage?.attack;
+      const attacker = fighters.find((entry: any) => entry.seat === fighter.lastDamage?.attackerSeat);
+      const color = attack === "kick" || attack === "heavyKick" ||
+        attack === "sweep" || attack === "jumpAttack"
+        ? 0xffcb71
+        : attacker?.characterId === "blaze" && attack === "special" ? 0xff8346 : 0x9feaff;
+      this.burst(hit?.x ?? fighter.x + fighter.width / 2, hit?.y ?? fighter.y + fighter.height / 2, color, 12, damage);
+      shakeDamageCamera(this.cameras?.main, damage, this.isSceneLive());
     });
   }
 
@@ -563,6 +576,8 @@ export class PixelClashScene extends Phaser.Scene {
   }
 
   private renderFrame(dt: number) {
+    const camera = this.cameras?.main;
+    if (!this.isSceneLive() || !camera) return;
     this.graphics.clear();
     const palette = this.drawBackground();
     const state = this.renderState();
@@ -577,7 +592,7 @@ export class PixelClashScene extends Phaser.Scene {
       this.cinematicTint.setAlpha(ultimate ? 0.28 : 0);
       const targetZoom = (this.cameraFrame?.zoom ?? 1) * (ultimate ? 1.035 : 1);
       const zoomBlend = Math.min(1, dt * 5);
-      this.cameras.main.setZoom(this.cameras.main.zoom + (targetZoom - this.cameras.main.zoom) * zoomBlend);
+      camera.setZoom(camera.zoom + (targetZoom - camera.zoom) * zoomBlend);
       for (const effect of this.effects) this.drawEffect(effect);
       if (state.status === "finished") {
         const winner = state.winner === null
@@ -626,16 +641,35 @@ export class PixelClashScene extends Phaser.Scene {
   }
 
   private updateDebugOverlay(match: any) {
+    if (this.elapsed - this.networkRateSampleAt >= 1) {
+      const interval = this.elapsed - this.networkRateSampleAt;
+      this.networkEventRate = Math.round(this.networkEventCount / interval);
+      this.networkEventCount = 0;
+      this.networkRateSampleAt = this.elapsed;
+    }
     if (!this.debugText.visible || !match?.fighters?.length) return;
     const local = match.fighters[this.localIndex(match)];
-    const camera = this.cameras.main;
+    const camera = this.cameras?.main;
+    if (!camera) return;
     const fps = this.game.loop.actualFps;
     const platform = local.currentPlatformId ?? (local.grounded ? "ground" : "air");
     const alivePlayers = match.fighters.filter((fighter: any) => fighter.health > 0).length;
+    const memory = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
+    const memoryMb = memory && Number.isFinite(memory.usedJSHeapSize)
+      ? `${(memory.usedJSHeapSize / 1_048_576).toFixed(1)}MB`
+      : "n/a";
+    const socket = this.options.socket;
+    const socketListeners = socket
+      ? ["match:state", "room:update", "room:notice"].reduce(
+          (count, event) => count + socket.listeners(event).length, 0,
+        )
+      : 0;
     this.debugText.setText([
       `FPS ${Number.isFinite(fps) ? fps.toFixed(0) : "--"}  RTT ${this.pingMs ?? "--"}ms  PLAYERS ${alivePlayers}/${match.fighters.length}`,
       `P${local.seat} X${local.x.toFixed(1)} Y${local.y.toFixed(1)} VX${local.vx.toFixed(1)} VY${local.vy.toFixed(1)}`,
       `STATE ${platform}  ATTACK ${local.attack ?? "none"}  CAMERA ${camera.scrollX.toFixed(0)},${camera.scrollY.toFixed(0)} Z${camera.zoom.toFixed(2)}`,
+      `MEM ${memoryMb}  PROJECTILES ${match.projectiles?.length ?? 0}  PARTICLES ${this.effects.length}`,
+      `SOCKET LISTENERS ${socketListeners}  STATE EVENTS ${this.networkEventRate}/s`,
     ].join("\n"));
   }
 
@@ -1032,7 +1066,22 @@ export class PixelClashScene extends Phaser.Scene {
     }
   }
 
+  private isSceneLive() {
+    if (this.disposed) return false;
+    try {
+      return typeof this.sys?.isActive === "function" && this.sys.isActive();
+    } catch {
+      return false;
+    }
+  }
+
+  dispose() {
+    this.cleanup();
+  }
+
   private cleanup() {
+    if (this.disposed) return;
+    this.disposed = true;
     this.input.off(Phaser.Input.Events.POINTER_DOWN, this.onSkillPointerDown);
     this.options.socket?.off("match:state", this.onRemoteState);
     this.options.socket?.off("room:update", this.onRoomUpdate);
