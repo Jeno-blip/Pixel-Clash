@@ -9,6 +9,9 @@ import {
   publicImposterState,
   advanceImposterRound,
   resolveImposterVote,
+  createTankGame,
+  shootTank,
+  tickTankGame,
 } from "../src/ArcadeGameRules.js";
 
 class FakeIo {
@@ -94,6 +97,30 @@ test("reaction server validates turns and cell ownership, then resolves corner e
   assert.deepEqual(chain.game.cells[9], { ownerId: chainPlayerId, orbs: 1 });
 });
 
+test("reaction move logs multi-stage captures and conserves orbs", () => {
+  const game = createReactionGame(makePlayers(2), "small");
+  const attacker = game.turnPlayerId;
+  const defender = game.turnOrder.find((id) => id !== attacker);
+  game.cells[0] = { ownerId: attacker, orbs: 1 };
+  game.cells[1] = { ownerId: defender, orbs: 1 };
+  game.cells[8] = { ownerId: defender, orbs: 1 };
+  const totalBefore = game.cells.reduce((sum, cell) => sum + cell.orbs, 0) + 1;
+  const result = applyReactionMove(game, attacker, 0, 0, 5000);
+  assert.equal(result.ok, true);
+  assert.equal(result.game.reactionEvents.some((event) => event.type === "explode"), true);
+  assert.equal(result.game.reactionEvents.some((event) => event.type === "capture" && event.previousOwnerId === defender), true);
+  assert.equal(result.game.cells[0].orbs + result.game.cells[1].orbs + result.game.cells[8].orbs + result.game.cells.reduce((sum, cell, index) => [0, 1, 8].includes(index) ? 0 : sum + cell.orbs, 0), totalBefore);
+  const stable = result.game.cells.every((cell, index) => cell.orbs < getReactionCapacityForTest(game, index));
+  assert.equal(stable, true);
+});
+
+function getReactionCapacityForTest(game, index) {
+  const row = Math.floor(index / game.columns);
+  const column = index % game.columns;
+  const neighbors = (row > 0 ? 1 : 0) + (row < game.rows - 1 ? 1 : 0) + (column > 0 ? 1 : 0) + (column < game.columns - 1 ? 1 : 0);
+  return neighbors;
+}
+
 test("reaction room start requires all players ready and supports a twelve-seat match", () => {
   let now = 1000;
   const io = new FakeIo();
@@ -119,6 +146,43 @@ test("reaction room start requires all players ready and supports a twelve-seat 
   assert.equal(room.game.cells.length, 16 * 18);
   assert.equal(new Set(room.game.players.map((player) => player.color)).size, 12);
   now += 1;
+});
+
+test("tank battle creates valid spawns and server-authoritative projectiles", () => {
+  const game = createTankGame(makePlayers(12), { mode: "free", mapId: "desert", friendlyFire: false, matchSeconds: 180 }, 1000);
+  assert.equal(game.tanks.length, 12);
+  assert.equal(game.projectiles.length, 0);
+  for (const tank of game.tanks) {
+    assert.equal(tank.x >= 24 && tank.x <= 1176, true);
+    assert.equal(tank.y >= 24 && tank.y <= 676, true);
+  }
+  const shooter = game.tanks[0];
+  const shot = shootTank(game, shooter.playerId, 0, "cannon", 2000);
+  assert.equal(shot.ok, true);
+  assert.equal(game.projectiles.length, 1);
+  assert.equal(game.projectiles[0].x >= shooter.x + 30, true);
+  assert.equal(shootTank(game, shooter.playerId, 0, "cannon", 2100).ok, false);
+  const target = game.tanks[1];
+  target.x = shooter.x + 50;
+  target.y = shooter.y;
+  target.team = "none";
+  game.projectiles = [{
+    id: "test-hit",
+    ownerId: shooter.playerId,
+    team: "none",
+    weapon: "cannon",
+    x: target.x,
+    y: target.y,
+    vx: 0,
+    vy: 0,
+    radius: 4,
+    damage: 20,
+    blastRadius: 0,
+    remaining: 1000,
+  }];
+  tickTankGame(game, 1 / 30, 3000);
+  assert.equal(target.hp, 80);
+  assert.equal(shooter.damageDealt, 20);
 });
 
 test("imposter words are assigned server-side and only each player's own word is sent", () => {

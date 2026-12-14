@@ -1,6 +1,6 @@
-import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 
-export type ArcadeGameType = "reaction" | "imposter";
+export type ArcadeGameType = "reaction" | "imposter" | "tank";
 export type ArcadePlayer = {
   seat: number;
   playerId: string;
@@ -34,6 +34,27 @@ export type ReactionGameState = {
   winnerPlayerId: string | null;
   selfPlayerId: string;
   revision: number;
+};
+export type TankGameState = {
+  status: string;
+  gameType: "tank";
+  mode: "free" | "team" | "practice";
+  mapId: string;
+  friendlyFire: boolean;
+  respawn: boolean;
+  matchSeconds: number;
+  endAt: number;
+  obstacles: Array<{ x: number; y: number; width: number; height: number }>;
+  tanks: Array<{ playerId: string; name: string; team: string; x: number; y: number; angle: number; turretAngle: number; hp: number; alive: boolean; kills: number; deaths: number; damageDealt: number; weapon: string }>;
+  projectiles: Array<{ id: string; ownerId: string; team: string; weapon: string; x: number; y: number; radius: number }>;
+  effects: Array<{ type: string; x: number; y: number; radius?: number; angle?: number; createdAt: number }>;
+  killFeed: Array<{ attackerName: string; victimName: string }>;
+  teamScore: { red: number; blue: number };
+  winnerTeam: "red" | "blue" | null;
+  winnerPlayerId: string | null;
+  winnerName: string | null;
+  revision: number;
+  selfPlayerId: string;
 };
 export type ImposterGameState = {
   status: string;
@@ -92,17 +113,27 @@ const IMPOSTER_SETTINGS: Record<string, string | number | boolean> = {
   anonymousVotes: true,
   filterProfanity: true,
 };
+const TANK_SETTINGS: Record<string, string | number | boolean> = {
+  maxPlayers: 12,
+  mode: "free",
+  mapId: "desert",
+  matchSeconds: 180,
+  friendlyFire: false,
+  respawn: false,
+  respawnSeconds: 3,
+};
 
 export function ArcadeLobby({
   gameType, connected, room, error, notice, playerId, onCreate, onJoin, onReady, onSettings, onStart, onCopyCode, onCopyLink, onLeave, onBack,
 }: ArcadeLobbyProps) {
   const isReaction = gameType === "reaction";
-  const minimumPlayers = isReaction ? 2 : 4;
-  const [roomName, setRoomName] = useState(isReaction ? "Pixel Reaction Room" : "Pixel Imposter Room");
+  const isTank = gameType === "tank";
+  const minimumPlayers = isReaction || isTank ? 2 : 4;
+  const [roomName, setRoomName] = useState(isReaction ? "Pixel Reaction Room" : isTank ? "Pixel Tank Arena" : "Pixel Imposter Room");
   const [password, setPassword] = useState("");
   const [joinCode, setJoinCode] = useState(new URLSearchParams(window.location.search).get("room")?.toUpperCase() ?? "");
   const [joinPassword, setJoinPassword] = useState("");
-  const [settings, setSettings] = useState({ ...(isReaction ? REACTION_SETTINGS : IMPOSTER_SETTINGS) });
+  const [settings, setSettings] = useState({ ...(isReaction ? REACTION_SETTINGS : isTank ? TANK_SETTINGS : IMPOSTER_SETTINGS) });
   const mine = room?.players.find((player) => player.playerId === playerId);
   const everyoneReady = Boolean(room && room.players.length >= minimumPlayers && room.players.every((player) => player.ready && player.connected));
   const updateSetting = (key: string, value: string | number | boolean) => {
@@ -121,11 +152,13 @@ export function ArcadeLobby({
 
   return (
     <section className="content-card arcade-lobby">
-      <div className="section-label">{isReaction ? "TURN-BASED STRATEGY" : "SOCIAL DEDUCTION"} · MULTIPLAYER</div>
-      <h2>{isReaction ? "PIXEL REACTION" : "PIXEL IMPOSTER"}</h2>
+      <div className="section-label">{isReaction ? "TURN-BASED STRATEGY" : isTank ? "REAL-TIME TANK COMBAT" : "SOCIAL DEDUCTION"} · MULTIPLAYER</div>
+      <h2>{isReaction ? "PIXEL REACTION" : isTank ? "PIXEL TANK BATTLE" : "PIXEL IMPOSTER"}</h2>
       <p className="muted">{isReaction
         ? "Take turns placing orbs, trigger chain reactions, and outlast every rival."
-        : "Give clues, discuss the secret word, and vote out the players who received a different word."}</p>
+        : isTank
+          ? "Move, aim, and battle in a real-time pixel-art tank arena."
+          : "Give clues, discuss the secret word, and vote out the players who received a different word."}</p>
       <div className={`connection-line ${connected ? "connected" : ""}`}><span className="status-dot" />{connected ? "SERVER CONNECTED" : "CONNECTING TO MULTIPLAYER"}</div>
       {error && <p className="error-message" role="alert">{error}</p>}
       {notice && <p className="notice-message" role="status">{notice}</p>}
@@ -133,7 +166,7 @@ export function ArcadeLobby({
         <div className="room-panel">
           <div className="room-heading">
             <div><span className="eyebrow">{room.players.length}/{room.maxPlayers} PLAYERS · {room.status.toUpperCase()}</span><h3>{room.roomName}</h3></div>
-            <span className="room-map">{isReaction ? "CHAIN REACTION" : `${room.settings.imposters} IMPOSTER(S) · ${room.settings.rounds} ROUNDS`}</span>
+            <span className="room-map">{isReaction ? "CHAIN REACTION" : isTank ? `${String(room.settings.mode).toUpperCase()} · ${String(room.settings.mapId).toUpperCase()}` : `${room.settings.imposters} IMPOSTER(S) · ${room.settings.rounds} ROUNDS`}</span>
           </div>
           <div className="room-code-block">
             <span className="eyebrow">ROOM CODE</span><strong>{room.roomCode}</strong>
@@ -170,6 +203,31 @@ export function ArcadeLobby({
                       {[30, 45, 60, 90].map((seconds) => <option key={seconds} value={seconds}>{seconds} SECONDS</option>)}
                     </select>
                   </label>
+                </div>
+              ) : isTank ? (
+                <div className="arena-room-grid">
+                  <label className="field-label">MAX PLAYERS
+                    <select value={String(room.settings.maxPlayers)} onChange={(event) => updateSetting("maxPlayers", Number(event.target.value))}>
+                      {[2, 3, 4, 5, 6, 8, 10, 12].map((count) => <option value={count} key={count}>{count} PLAYERS</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">MODE
+                    <select value={String(room.settings.mode)} onChange={(event) => updateSetting("mode", event.target.value)}>
+                      <option value="free">FREE FOR ALL</option><option value="team">TEAM DEATHMATCH</option><option value="practice">PRACTICE</option>
+                    </select>
+                  </label>
+                  <label className="field-label">MAP
+                    <select value={String(room.settings.mapId)} onChange={(event) => updateSetting("mapId", event.target.value)}>
+                      {["desert", "neon", "forest", "snow", "volcanic"].map((map) => <option value={map} key={map}>{map.toUpperCase()}</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">MATCH TIME
+                    <select value={String(room.settings.matchSeconds)} onChange={(event) => updateSetting("matchSeconds", Number(event.target.value))}>
+                      {[60, 120, 180, 300].map((seconds) => <option value={seconds} key={seconds}>{seconds / 60} MINUTES</option>)}
+                    </select>
+                  </label>
+                  <label className="check-field"><input type="checkbox" checked={Boolean(room.settings.friendlyFire)} onChange={(event) => updateSetting("friendlyFire", event.target.checked)} /> FRIENDLY FIRE</label>
+                  <label className="check-field"><input type="checkbox" checked={Boolean(room.settings.respawn)} onChange={(event) => updateSetting("respawn", event.target.checked)} /> RESPAWN</label>
                 </div>
               ) : (
                 <div className="arena-room-grid">
@@ -250,6 +308,31 @@ export function ArcadeLobby({
                   </select>
                 </label>
               </div>
+            ) : isTank ? (
+              <div className="arena-room-grid">
+                <label className="field-label">MAX PLAYERS
+                  <select value={settings.maxPlayers as number} onChange={(event) => setSettings({ ...settings, maxPlayers: Number(event.target.value) })}>
+                    {[2, 3, 4, 5, 6, 8, 10, 12].map((count) => <option value={count} key={count}>{count} PLAYERS</option>)}
+                  </select>
+                </label>
+                <label className="field-label">MODE
+                  <select value={settings.mode as string} onChange={(event) => setSettings({ ...settings, mode: event.target.value })}>
+                    <option value="free">FREE FOR ALL</option><option value="team">TEAM DEATHMATCH</option><option value="practice">PRACTICE</option>
+                  </select>
+                </label>
+                <label className="field-label">MAP
+                  <select value={settings.mapId as string} onChange={(event) => setSettings({ ...settings, mapId: event.target.value })}>
+                    {["desert", "neon", "forest", "snow", "volcanic"].map((map) => <option value={map} key={map}>{map.toUpperCase()}</option>)}
+                  </select>
+                </label>
+                <label className="field-label">MATCH TIME
+                  <select value={settings.matchSeconds as number} onChange={(event) => setSettings({ ...settings, matchSeconds: Number(event.target.value) })}>
+                    {[60, 120, 180, 300].map((seconds) => <option value={seconds} key={seconds}>{seconds / 60} MINUTES</option>)}
+                  </select>
+                </label>
+                <label className="check-field"><input type="checkbox" checked={Boolean(settings.friendlyFire)} onChange={(event) => setSettings({ ...settings, friendlyFire: event.target.checked })} /> FRIENDLY FIRE</label>
+                <label className="check-field"><input type="checkbox" checked={Boolean(settings.respawn)} onChange={(event) => setSettings({ ...settings, respawn: event.target.checked })} /> RESPAWN</label>
+              </div>
             ) : (
               <div className="arena-room-grid">
                 <label className="field-label">MAX PLAYERS
@@ -309,9 +392,11 @@ export function ArcadeLobby({
 
 type ArcadeMatchProps = {
   room: ArcadeRoom;
-  state: ReactionGameState | ImposterGameState | null;
+  state: ReactionGameState | ImposterGameState | TankGameState | null;
   error: string;
   onReactionMove: (row: number, column: number) => void;
+  onTankInput: (input: Record<string, number | boolean | null>) => void;
+  onTankShoot: (aimAngle: number, weapon: string) => void;
   onClue: (text: string) => void;
   onVote: (playerId: string) => void;
   onChat: (text: string) => void;
@@ -320,11 +405,11 @@ type ArcadeMatchProps = {
   onBackToLobby: () => void;
 };
 
-export function ArcadeMatch({ room, state, error, onReactionMove, onClue, onVote, onChat, onReport, onLeave, onBackToLobby }: ArcadeMatchProps) {
+export function ArcadeMatch({ room, state, error, onReactionMove, onTankInput, onTankShoot, onClue, onVote, onChat, onReport, onLeave, onBackToLobby }: ArcadeMatchProps) {
   if (!state) return <section className="content-card arcade-match"><div className="game-loading">SYNCING AUTHORITATIVE MATCH STATE…</div></section>;
-  return state.gameType === "reaction"
-    ? <ReactionMatch room={room} state={state} error={error} onMove={onReactionMove} onLeave={onLeave} />
-    : <ImposterMatch room={room} state={state} error={error} onClue={onClue} onVote={onVote} onChat={onChat} onReport={onReport} onLeave={onLeave} onBackToLobby={onBackToLobby} />;
+  if (state.gameType === "reaction") return <ReactionMatch room={room} state={state} error={error} onMove={onReactionMove} onLeave={onLeave} />;
+  if (state.gameType === "tank") return <TankMatch room={room} state={state} error={error} onInput={onTankInput} onShoot={onTankShoot} onLeave={onLeave} />;
+  return <ImposterMatch room={room} state={state} error={error} onClue={onClue} onVote={onVote} onChat={onChat} onReport={onReport} onLeave={onLeave} onBackToLobby={onBackToLobby} />;
 }
 
 function ReactionMatch({ room, state, error, onMove, onLeave }: {
@@ -383,6 +468,151 @@ function ReactionMatch({ room, state, error, onMove, onLeave }: {
         </div>
       </div>
       {state.status === "finished" && <div className="arcade-result"><span className="eyebrow">MATCH COMPLETE</span><h3>{winningPlayer ? `${winningPlayer.name} WINS` : "MATCH DRAWN"}</h3><button className="primary-button" onClick={onLeave}>RETURN TO GAME LIBRARY</button></div>}
+    </section>
+  );
+}
+
+function TankMatch({ room, state, error, onInput, onShoot, onLeave }: {
+  room: ArcadeRoom;
+  state: TankGameState;
+  error: string;
+  onInput: (input: Record<string, number | boolean | null>) => void;
+  onShoot: (aimAngle: number, weapon: string) => void;
+  onLeave: () => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const keysRef = useRef(new Set<string>());
+  const aimRef = useRef(0);
+  const weaponRef = useRef("cannon");
+  const seqRef = useRef(0);
+  useEffect(() => {
+    const down = (event: KeyboardEvent) => {
+      if (["w", "s", "a", "d", " ", "shift", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(event.key.toLowerCase()) || /^[1-4]$/.test(event.key)) event.preventDefault();
+      keysRef.current.add(event.key.toLowerCase());
+      if (event.key === "1") weaponRef.current = "cannon";
+      if (event.key === "2") weaponRef.current = "rapid";
+      if (event.key === "3") weaponRef.current = "heavy";
+      if (event.key === "4") weaponRef.current = "explosive";
+    };
+    const up = (event: KeyboardEvent) => keysRef.current.delete(event.key.toLowerCase());
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+    };
+  }, []);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const keys = keysRef.current;
+      seqRef.current += 1;
+      onInput({
+        forward: (keys.has("w") || keys.has("arrowup") ? 1 : 0) - (keys.has("s") || keys.has("arrowdown") ? 1 : 0),
+        turn: (keys.has("d") || keys.has("arrowright") ? 1 : 0) - (keys.has("a") || keys.has("arrowleft") ? 1 : 0),
+        aimAngle: aimRef.current,
+        shoot: keys.has(" "),
+        secondary: keys.has(" "),
+        boost: keys.has("shift"),
+        seq: seqRef.current,
+      });
+    }, 50);
+    return () => window.clearInterval(timer);
+  }, [onInput]);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    const draw = () => {
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      const mapColors: Record<string, string> = { desert: "#c79b62", neon: "#19243a", forest: "#4d7044", snow: "#dce8ef", volcanic: "#5a3a32" };
+      context.fillStyle = mapColors[state.mapId] ?? mapColors.desert;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.strokeStyle = "rgba(255,255,255,.12)";
+      context.lineWidth = 1;
+      for (let x = 0; x < canvas.width; x += 50) { context.beginPath(); context.moveTo(x, 0); context.lineTo(x, canvas.height); context.stroke(); }
+      for (let y = 0; y < canvas.height; y += 50) { context.beginPath(); context.moveTo(0, y); context.lineTo(canvas.width, y); context.stroke(); }
+      for (const obstacle of state.obstacles) {
+        context.fillStyle = state.mapId === "neon" ? "#26385a" : state.mapId === "snow" ? "#91aabd" : "#6f5d49";
+        context.fillRect(obstacle.x, obstacle.y, obstacle.width, obstacle.height);
+        context.strokeStyle = "rgba(255,255,255,.22)";
+        context.strokeRect(obstacle.x, obstacle.y, obstacle.width, obstacle.height);
+      }
+      for (const projectile of state.projectiles) {
+        context.beginPath();
+        context.fillStyle = projectile.weapon === "explosive" ? "#ff914d" : projectile.weapon === "rapid" ? "#66d8ee" : "#ffd166";
+        context.arc(projectile.x, projectile.y, projectile.radius, 0, Math.PI * 2);
+        context.fill();
+      }
+      for (const tank of state.tanks) {
+        if (!tank.alive) continue;
+        const teamColor = tank.team === "red" ? "#f45b69" : tank.team === "blue" ? "#42c8e8" : tank.playerId === state.selfPlayerId ? "#ffd166" : "#9b7dea";
+        context.save();
+        context.translate(tank.x, tank.y);
+        context.rotate(tank.angle);
+        context.fillStyle = "#26303d";
+        context.fillRect(-24, -18, 48, 36);
+        context.fillStyle = teamColor;
+        context.fillRect(-18, -14, 36, 28);
+        context.strokeStyle = "#101523";
+        context.strokeRect(-18, -14, 36, 28);
+        context.restore();
+        context.save();
+        context.translate(tank.x, tank.y);
+        context.rotate(tank.turretAngle);
+        context.fillStyle = teamColor;
+        context.fillRect(0, -5, 34, 10);
+        context.beginPath();
+        context.arc(0, 0, 11, 0, Math.PI * 2);
+        context.fill();
+        context.restore();
+        context.fillStyle = "#101523";
+        context.fillRect(tank.x - 24, tank.y - 34, 48, 5);
+        context.fillStyle = "#55d69e";
+        context.fillRect(tank.x - 24, tank.y - 34, 48 * tank.hp / 100, 5);
+        context.textAlign = "center";
+        context.fillStyle = "#ffffff";
+        context.font = "11px monospace";
+        context.fillText(tank.name, tank.x, tank.y - 40);
+      }
+    };
+    const frame = window.requestAnimationFrame(function animate() {
+      draw();
+      window.requestAnimationFrame(animate);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [state]);
+  const remaining = Math.max(0, Math.ceil((state.endAt - Date.now()) / 1000));
+  const selfTank = state.tanks.find((tank) => tank.playerId === state.selfPlayerId);
+  const shoot = () => onShoot(aimRef.current, weaponRef.current);
+  return (
+    <section className="content-card arcade-match tank-match">
+      <div className="game-toolbar">
+        <div><span className="section-label">PIXEL TANK BATTLE · {state.mapId.toUpperCase()}</span><span className="connection-indicator">{remaining}s · {state.mode.toUpperCase()}</span></div>
+        <button className="small-button" onClick={onLeave}>LEAVE MATCH</button>
+      </div>
+      {error && <p className="error-message" role="alert">{error}</p>}
+      <div className="tank-hud">
+        <div><b>{selfTank?.name ?? "TANK"}</b><span>HP {selfTank?.hp ?? 0}</span></div>
+        <div><b>{weaponRef.current.toUpperCase()}</b><span>K {selfTank?.kills ?? 0} · D {selfTank?.deaths ?? 0}</span></div>
+        {state.mode === "team" && <div><b>RED {state.teamScore.red}</b><b>BLUE {state.teamScore.blue}</b></div>}
+      </div>
+      <canvas
+        ref={canvasRef}
+        className="tank-canvas"
+        width={1200}
+        height={700}
+        onMouseMove={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          const localX = (event.clientX - rect.left) * 1200 / rect.width;
+          const localY = (event.clientY - rect.top) * 700 / rect.height;
+          const tank = state.tanks.find((entry) => entry.playerId === state.selfPlayerId);
+          if (tank) aimRef.current = Math.atan2(localY - tank.y, localX - tank.x);
+        }}
+        onMouseDown={shoot}
+      />
+      <div className="tank-controls">W/S MOVE · A/D ROTATE · MOUSE AIM · CLICK FIRE · 1-4 WEAPON · SHIFT BOOST · ESC MENU</div>
+      {state.status === "finished" && <div className="arcade-result"><span className="eyebrow">MATCH COMPLETE</span><h3>{state.winnerName ?? (state.winnerTeam ? `${state.winnerTeam.toUpperCase()} TEAM WINS` : "MATCH DRAW")}</h3><button className="primary-button" onClick={onLeave}>RETURN TO GAME LIBRARY</button></div>}
     </section>
   );
 }

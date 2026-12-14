@@ -9,6 +9,7 @@ import {
   type ArcadeRoom,
   type ImposterGameState,
   type ReactionGameState,
+  type TankGameState,
 } from "./games/ArcadeScreens.js";
 
 const GameCanvas = lazy(() => import("./game/GameCanvas"));
@@ -87,8 +88,8 @@ const SOCKET_URL = import.meta.env.VITE_SOCKET_URL?.trim()
 function getSavedArcadeRoom(): { gameType: ArcadeGameType; roomCode: string } | null {
   try {
     const saved = JSON.parse(localStorage.getItem(ARCADE_ROOM_KEY) ?? "null");
-    if ((saved?.gameType === "reaction" || saved?.gameType === "imposter") &&
-        typeof saved.roomCode === "string" && /^(PR|PI)-\d{5}$/.test(saved.roomCode)) return saved;
+    if ((saved?.gameType === "reaction" || saved?.gameType === "imposter" || saved?.gameType === "tank") &&
+        typeof saved.roomCode === "string" && /^(PR|PI|TK)-\d{5}$/.test(saved.roomCode)) return saved;
   } catch {
     localStorage.removeItem(ARCADE_ROOM_KEY);
   }
@@ -97,7 +98,7 @@ function getSavedArcadeRoom(): { gameType: ArcadeGameType; roomCode: string } | 
 
 function getInvitedArcadeGame(): ArcadeGameType | null {
   const code = new URLSearchParams(window.location.search).get("room")?.toUpperCase();
-  return code?.startsWith("PR-") ? "reaction" : code?.startsWith("PI-") ? "imposter" : null;
+  return code?.startsWith("PR-") ? "reaction" : code?.startsWith("PI-") ? "imposter" : code?.startsWith("TK-") ? "tank" : null;
 }
 
 function initialView(): View {
@@ -249,11 +250,11 @@ function App() {
   const [selectedSavedId, setSelectedSavedId] = useState("");
   const [creatorMessage, setCreatorMessage] = useState("");
   const [audioEnabled, setAudioEnabled] = useState(false);
-  const [gameDetails, setGameDetails] = useState<"reaction" | "imposter" | null>(null);
+  const [gameDetails, setGameDetails] = useState<"reaction" | "imposter" | "tank" | null>(null);
   const [selectedArcadeGame, setSelectedArcadeGame] = useState<ArcadeGameType>(() => getSavedArcadeRoom()?.gameType ?? getInvitedArcadeGame() ?? "reaction");
   const [arcadeRoom, setArcadeRoom] = useState<ArcadeRoom | null>(null);
   const [arcadePlayerId, setArcadePlayerId] = useState<string | null>(null);
-  const [arcadeState, setArcadeState] = useState<ReactionGameState | ImposterGameState | null>(null);
+  const [arcadeState, setArcadeState] = useState<ReactionGameState | ImposterGameState | TankGameState | null>(null);
   const [arcadeError, setArcadeError] = useState("");
   const [arcadeNotice, setArcadeNotice] = useState("");
 
@@ -396,7 +397,7 @@ function App() {
       if (nextRoom.status === "lobby") setPage("arcadeLobby");
       else setPage("arcadeMatch");
     });
-    newSocket.on("arcade:state", (state: ReactionGameState | ImposterGameState) => {
+    newSocket.on("arcade:state", (state: ReactionGameState | ImposterGameState | TankGameState) => {
       setArcadeState(state);
       setPage("arcadeMatch");
     });
@@ -842,6 +843,24 @@ function App() {
               </div>
               {gameDetails === "reaction" && <div className="game-card-details">Place and explode orbs in a deterministic board battle. Play online with 2-12 players, unique colors and symbols, scalable boards, and turn timers.</div>}
             </article>
+              <article className="game-card game-card-tank">
+                <div className="game-card-art tank-art" aria-hidden="true">
+                  <span className="tank-art-body" /><span className="tank-art-turret" />
+                </div>
+                <div className="game-card-content">
+                  <div className="game-card-status"><span className="status-dot" /> AVAILABLE NOW</div>
+                  <h2>PIXEL TANK BATTLE</h2>
+                  <p>Battle friends in a real-time pixel-art tank arena.</p>
+                  <div className="game-card-meta"><span>2-12 PLAYERS</span><span>REAL-TIME</span></div>
+                  <div className="game-card-actions">
+                    <button className="primary-button" onClick={() => enterArcade("tank")}>PLAY</button>
+                    <button className="secondary-button" onClick={() => setGameDetails(gameDetails === "tank" ? null : "tank")}>
+                      {gameDetails === "tank" ? "HIDE DETAILS" : "VIEW DETAILS"}
+                    </button>
+                  </div>
+                </div>
+                {gameDetails === "tank" && <div className="game-card-details">Create or join tank rooms, choose a map and mode, then move, aim, and fight in server-authoritative real-time combat.</div>}
+              </article>
             <article className="game-card game-card-imposter">
               <div className="game-card-art imposter-art" aria-hidden="true">
                 <span className="imposter-eye eye-left" /><span className="imposter-eye eye-right" />
@@ -923,6 +942,8 @@ function App() {
           state={arcadeState}
           error={arcadeError || connectionError}
           onReactionMove={(row, column) => sendArcadeAction("arcade:reaction:move", { row, column })}
+          onTankInput={(input) => socketRef.current?.emit("arcade:tank:input", input)}
+          onTankShoot={(aimAngle, weapon) => sendArcadeAction("arcade:tank:shoot", { aimAngle, weapon })}
           onClue={(text) => sendArcadeAction("arcade:imposter:clue", { text })}
           onVote={(targetPlayerId) => sendArcadeAction("arcade:imposter:vote", { targetPlayerId })}
           onChat={(text) => sendArcadeAction("arcade:imposter:chat", { text })}

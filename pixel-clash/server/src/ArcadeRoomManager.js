@@ -10,12 +10,16 @@ import {
   publicImposterState,
   resolveImposterVote,
   submitImposterClue,
+  applyTankInput,
+  createTankGame,
+  shootTank,
+  tickTankGame,
   WORD_CATEGORIES,
 } from "./ArcadeGameRules.js";
 
 const TOKEN_PATTERN = /^[a-zA-Z0-9._-]{16,80}$/;
 const NICKNAME_PATTERN = /^[a-zA-Z0-9 _.-]{3,16}$/;
-const GAME_TYPES = new Set(["reaction", "imposter"]);
+const GAME_TYPES = new Set(["reaction", "imposter", "tank"]);
 const REACTION_BOARD_SIZES = new Set(["auto", "small", "medium", "large"]);
 const WORD_CATEGORIES_SET = new Set(WORD_CATEGORIES);
 const PROFANITY_PATTERN = /\b(?:asshole|bastard|bitch|fuck|shit)\b/gi;
@@ -39,14 +43,26 @@ function verifyPassword(credentials, password) {
 
 function normalizeSettings(gameType, settings = {}) {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) settings = {};
+  const minimum = gameType === "imposter" ? 4 : 2;
   const maxPlayers = Number.isInteger(settings.maxPlayers)
-    ? Math.max(gameType === "reaction" ? 2 : 4, Math.min(12, settings.maxPlayers))
-    : gameType === "reaction" ? 12 : 10;
+    ? Math.max(minimum, Math.min(12, settings.maxPlayers))
+    : gameType === "reaction" ? 12 : gameType === "tank" ? 12 : 10;
   if (gameType === "reaction") {
     return {
       maxPlayers,
       boardSize: REACTION_BOARD_SIZES.has(settings.boardSize) ? settings.boardSize : "auto",
       turnSeconds: [30, 45, 60, 90].includes(settings.turnSeconds) ? settings.turnSeconds : 60,
+    };
+  }
+  if (gameType === "tank") {
+    return {
+      maxPlayers,
+      mode: ["free", "team", "practice"].includes(settings.mode) ? settings.mode : "free",
+      mapId: ["desert", "neon", "forest", "snow", "volcanic"].includes(settings.mapId) ? settings.mapId : "desert",
+      matchSeconds: [60, 120, 180, 300].includes(settings.matchSeconds) ? settings.matchSeconds : 180,
+      friendlyFire: settings.friendlyFire === true,
+      respawn: settings.respawn === true,
+      respawnSeconds: [2, 3, 5, 8].includes(settings.respawnSeconds) ? settings.respawnSeconds : 3,
     };
   }
   const maxImposters = maxPlayers >= 7 ? 2 : 1;
@@ -64,16 +80,17 @@ function normalizeSettings(gameType, settings = {}) {
 }
 
 function safeRoomName(value, gameType) {
-  if (typeof value !== "string") return gameType === "reaction" ? "Pixel Reaction Room" : "Pixel Imposter Room";
-  return value.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 32) ||
-    (gameType === "reaction" ? "Pixel Reaction Room" : "Pixel Imposter Room");
+  const fallback = gameType === "reaction" ? "Pixel Reaction Room"
+    : gameType === "tank" ? "Pixel Tank Arena" : "Pixel Imposter Room";
+  if (typeof value !== "string") return fallback;
+  return value.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 32) || fallback;
 }
 
 export class ArcadeRoomManager {
   constructor(io, { now = Date.now, codeGenerator } = {}) {
     this.io = io;
     this.now = now;
-    this.codeGenerator = codeGenerator ?? ((gameType) => `${gameType === "reaction" ? "PR" : "PI"}-${randomInt(10000, 100000)}`);
+    this.codeGenerator = codeGenerator ?? ((gameType) => `${gameType === "reaction" ? "PR" : gameType === "tank" ? "TK" : "PI"}-${randomInt(10000, 100000)}`);
     this.rooms = new Map();
     this.socketRooms = new Map();
     this.chatRate = new Map();
@@ -121,7 +138,7 @@ export class ArcadeRoomManager {
   join(socket, { gameType, token, name, roomCode, password = "" } = {}) {
     const validation = this.validSession(socket, token, name);
     if (validation !== true) return validation;
-    if (typeof roomCode !== "string" || !/^(PR|PI)-\d{5}$/.test(roomCode.trim().toUpperCase())) {
+    if (typeof roomCode !== "string" || !/^(PR|PI|TK)-\d{5}$/.test(roomCode.trim().toUpperCase())) {
       return { ok: false, error: "Enter a valid game room code." };
     }
     const room = this.rooms.get(roomCode.trim().toUpperCase());
@@ -173,7 +190,7 @@ export class ArcadeRoomManager {
     const { room, player } = this.getPlayer(socket.id);
     if (!room || !player) return { ok: false, error: "You are not in a game room." };
     if (player.playerId !== room.hostPlayerId) return { ok: false, error: "Only the host can start the match." };
-    const minimum = room.gameType === "reaction" ? 2 : 4;
+    const minimum = room.gameType === "imposter" ? 4 : 2;
     if (room.status !== "lobby" || room.players.length < minimum) {
       return { ok: false, error: `This game needs at least ${minimum} players.` };
     }
@@ -182,6 +199,8 @@ export class ArcadeRoomManager {
     }
     if (room.gameType === "reaction") {
       room.game = createReactionGame(room.players, room.settings.boardSize, room.settings.turnSeconds, this.now());
+    } else if (room.gameType === "tank") {
+      room.game = createTankGame(room.players, room.settings, this.now());
     } else {
       room.settings.imposters = Math.min(room.settings.imposters, room.players.length >= 7 ? 2 : 1);
       room.game = createImposterGame(room.players, room.settings, room.recentPairIds, this.now());
@@ -226,6 +245,18 @@ export class ArcadeRoomManager {
     this.broadcastState(room);
     this.broadcastRoom(room);
     return { ok: true, revision: room.game.revision };
+  }
+
+  setTankInput(socket, input) {
+    const { room, player } = this.getPlayer(socket.id);
+    if (!room || room.gameType !== "tank" || room.status !== "playing") return { ok: false, error: "No active Pixel Tank Battle match." };
+    return applyTankInput(room.game, player?.playerId, input);
+  }
+
+  shootTank(socket, { aimAngle, weapon } = {}) {
+    const { room, player } = this.getPlayer(socket.id);
+    if (!room || room.gameType !== "tank" || room.status !== "playing") return { ok: false, error: "No active Pixel Tank Battle match." };
+    return shootTank(room.game, player?.playerId, aimAngle, weapon, this.now());
   }
 
   submitClue(socket, { text } = {}) {
@@ -344,6 +375,17 @@ export class ArcadeRoomManager {
         } else if (room.game.turnPlayerId === player.playerId) {
           room.game = advanceReactionTurn(room.game, this.now());
         }
+      } else if (room.gameType === "tank") {
+        const tank = room.game.tanks.find((entry) => entry.playerId === player.playerId);
+        if (tank) tank.alive = false;
+        if (!room.game.respawn) {
+          const alive = room.game.tanks.filter((entry) => entry.alive);
+          if (room.game.mode !== "team" && alive.length <= 1) {
+            room.game.status = "finished";
+            room.game.winnerPlayerId = alive[0]?.playerId ?? null;
+            room.game.winnerName = alive[0]?.name ?? null;
+          }
+        }
       } else {
         const imposters = room.game.players.filter((entry) => !entry.eliminated && entry.isImposter).length;
         const normals = room.game.players.filter((entry) => !entry.eliminated && !entry.isImposter).length;
@@ -406,6 +448,10 @@ export class ArcadeRoomManager {
       room.game.players.find((entry) => entry.playerId === player.playerId).connected = false;
       if (room.game.turnPlayerId === player.playerId) room.game.turnDeadline = Math.min(room.game.turnDeadline, this.now() + 3_000);
     }
+    if (room.gameType === "tank" && room.game) {
+      const tank = room.game.tanks.find((entry) => entry.playerId === player.playerId);
+      if (tank) tank.input.forward = 0;
+    }
     if (room.gameType === "imposter" && room.game) {
       room.game.players.find((entry) => entry.playerId === player.playerId).connected = false;
       if (room.game.phase === "clues" && room.game.clueOrder[room.game.clueIndex] === player.playerId) {
@@ -452,6 +498,10 @@ export class ArcadeRoomManager {
           room.game = advanceReactionTurn(room.game, now);
           changed = true;
         }
+        if (room.game.status === "finished") room.status = "finished";
+      } else if (room.gameType === "tank") {
+        room.game = tickTankGame(room.game, 1 / 30, now);
+        changed = true;
         if (room.game.status === "finished") room.status = "finished";
       } else {
         const game = room.game;

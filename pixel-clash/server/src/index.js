@@ -178,6 +178,17 @@ io.on("connection", (socket) => {
     acknowledge(callback, arcadeRooms.playReaction(socket, validPayload(payload) ? payload : {}));
   });
 
+  socket.on("arcade:tank:input", (payload) => {
+    if (!limited(socket, "arcade:tank:input", 45, 1_000)) return;
+    if (!validPayload(payload)) return;
+    arcadeRooms.setTankInput(socket, payload);
+  });
+
+  socket.on("arcade:tank:shoot", (payload, callback) => {
+    if (!limited(socket, "arcade:tank:shoot", 12, 1_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
+    acknowledge(callback, arcadeRooms.shootTank(socket, validPayload(payload) ? payload : {}));
+  });
+
   socket.on("arcade:imposter:clue", (payload, callback) => {
     if (!limited(socket, "arcade:imposter:clue", 3, 2_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
     acknowledge(callback, arcadeRooms.submitClue(socket, validPayload(payload) ? payload : {}));

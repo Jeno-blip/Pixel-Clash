@@ -1,7 +1,7 @@
 # PIXEL GAME
 
-PIXEL GAME is a browser game hub with three games: Pixel Clash, Pixel Reaction,
-and Pixel Imposter. Pixel Clash is a 2D pixel-art fighting game; a desktop
+PIXEL GAME is a browser game hub with four games: Pixel Clash, Pixel Reaction,
+Pixel Imposter, and Pixel Tank Battle. Pixel Clash is a 2D pixel-art fighting game; a desktop
 Python/Pygame reference is also included.
 
 The desktop Python game remains available as a reference. A browser version
@@ -34,6 +34,9 @@ timers; each player receives a unique color and symbol. Pixel Imposter is a
 clues and discussion, real-time chat, voting, elimination, and server-resolved
 win conditions. Create a room and share its invite code or link to play either
 game with friends.
+Pixel Tank Battle is a 2-12 player real-time tank arena with Free for All,
+Team Deathmatch, and Practice modes, five selectable maps, server-validated
+movement and shooting, projectiles, armor damage, respawning, and match results.
 
 Combat combos work in Solo, Adventure, Training, and online matches: press
 `J, J, K` for Dragon Strike, `K, K, U` for Lightning Kick, `Shift+J+K` for
