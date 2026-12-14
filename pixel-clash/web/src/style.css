@@ -266,12 +266,35 @@ kbd { display: inline-block; min-width: 22px; padding: 2px 5px; border: 1px soli
 .game-card-content { padding: 20px; }
 .game-card-status { display: flex; align-items: center; gap: 8px; color: #9dd5b0; font: 8px "DM Mono", monospace; letter-spacing: .12em; }
 .game-card-status .coming-soon { background: var(--gold); box-shadow: 0 0 9px rgba(255,211,123,.4); }
-.game-card h2 { margin: 10px 0 6px; font-size: 24px; letter-spacing: -.03em; }
+.game-card h2 { margin: 10px 0 6px; min-height: 29px; font-size: 22px; line-height: 1.15; letter-spacing: -.03em; }
 .game-card-content p { min-height: 42px; margin: 0; color: #b1beca; font-size: 12px; line-height: 1.55; }
 .game-card-meta { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0; }
 .game-card-meta span { padding: 6px 7px; border: 1px solid rgba(152,179,209,.16); color: var(--muted); font: 8px "DM Mono", monospace; }
 .game-card-actions { display: flex; gap: 8px; }
 .game-card-actions .primary-button, .game-card-actions .secondary-button { flex: 1; margin: 0; }
+.arcade-card-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 7px;
+}
+.arcade-card-actions .primary-button,
+.arcade-card-actions .secondary-button {
+  min-width: 0;
+  min-height: 38px;
+  height: 38px;
+  margin: 0;
+  padding: 7px 5px;
+  font-size: 8px;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.arcade-card-actions .secondary-button:last-child {
+  grid-column: 1 / -1;
+  min-height: 34px;
+  height: 34px;
+}
 .game-card-details { position: absolute; z-index: 3; left: 0; right: 0; bottom: 0; min-height: 118px; padding: 18px 20px; border-top: 1px solid rgba(102,216,238,.35); background: rgba(10,15,24,.97); color: #bdc9d4; font-size: 11px; line-height: 1.65; }
 .reaction-art { display: grid; grid-template-columns: repeat(5, 1fr); align-items: center; padding: 42px 20px; background: radial-gradient(circle at 50% 50%, rgba(102,216,238,.13), transparent 38%), linear-gradient(145deg, #1a3142, #24203a); }
 .reaction-art span { width: 46px; height: 46px; justify-self: center; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff8, var(--orb-color) 42%, #111 70%); box-shadow: 0 0 22px var(--orb-color); animation: orb-float 1.8s ease-in-out infinite alternate; animation-delay: calc(var(--orb-index) * -180ms); }

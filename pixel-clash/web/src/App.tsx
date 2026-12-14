@@ -1176,7 +1176,7 @@ function App() {
               <h1>PIXEL GAME</h1>
             </div>
             <div className="hub-stats">
-              <span><b>3</b> GAMES</span>
+              <span><b>4</b> GAMES</span>
               <span><b>12</b> MAX PLAYERS</span>
             </div>
           </div>
@@ -1209,7 +1209,7 @@ function App() {
                 <h2>PIXEL REACTION</h2>
                 <p>Color-based chain reaction strategy game.</p>
                 <div className="game-card-meta"><span>2-12 PLAYERS</span><span>TURN-BASED</span></div>
-                <div className="game-card-actions">
+                <div className="game-card-actions arcade-card-actions">
                   <button className="primary-button" onClick={() => enterArcade("reaction", "solo")}>PLAY SOLO VS AI</button>
                   <button className="secondary-button" onClick={() => enterArcade("reaction", "online")}>PLAY MULTIPLAYER</button>
                   <button className="secondary-button" onClick={() => setGameDetails(gameDetails === "reaction" ? null : "reaction")}>
@@ -1228,7 +1228,7 @@ function App() {
                   <h2>PIXEL TANK BATTLE</h2>
                   <p>Battle friends in a real-time pixel-art tank arena.</p>
                   <div className="game-card-meta"><span>2-12 PLAYERS</span><span>REAL-TIME</span></div>
-                  <div className="game-card-actions">
+                  <div className="game-card-actions arcade-card-actions">
                     <button className="primary-button" onClick={() => enterArcade("tank", "solo")}>PLAY SOLO VS AI</button>
                     <button className="secondary-button" onClick={() => enterArcade("tank", "online")}>PLAY MULTIPLAYER</button>
                     <button className="secondary-button" onClick={() => setGameDetails(gameDetails === "tank" ? null : "tank")}>
@@ -1247,7 +1247,7 @@ function App() {
                 <h2>PIXEL IMPOSTER</h2>
                 <p>Find the imposters through secret-word clues.</p>
                 <div className="game-card-meta"><span>4-12 PLAYERS</span><span>SOCIAL DEDUCTION</span></div>
-                <div className="game-card-actions">
+                <div className="game-card-actions arcade-card-actions">
                   <button className="primary-button" onClick={() => enterArcade("imposter", "solo")}>PLAY SOLO VS AI</button>
                   <button className="secondary-button" onClick={() => enterArcade("imposter", "online")}>PLAY MULTIPLAYER</button>
                   <button className="secondary-button" onClick={() => setGameDetails(gameDetails === "imposter" ? null : "imposter")}>
