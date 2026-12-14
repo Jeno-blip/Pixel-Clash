@@ -218,6 +218,26 @@ test("tank battle creates valid spawns and server-authoritative projectiles", ()
   assert.equal(shooter.damageDealt, 20);
 });
 
+test("tank repeated fire requests respect cooldown and never restart the match", () => {
+  const game = createTankGame(makePlayers(2), { mode: "free", mapId: "desert", matchSeconds: 180 }, 1000);
+  const shooter = game.tanks[0];
+  const endAt = game.endAt;
+  const aiPosition = game.tanks[1] ? { x: game.tanks[1].x, y: game.tanks[1].y } : null;
+  const shooterPosition = { x: shooter.x, y: shooter.y };
+  const health = shooter.hp;
+  for (let index = 0; index < 20; index += 1) {
+    shootTank(game, shooter.playerId, 0, "cannon", 2000 + index * 100);
+  }
+  assert.equal(game.status, "playing");
+  assert.equal(game.projectiles.length, 3);
+  assert.equal(game.tanks.length, 2);
+  assert.equal(game.tanks.every((tank) => tank.hp === 100), true);
+  assert.equal(game.endAt, endAt);
+  assert.deepEqual({ x: shooter.x, y: shooter.y }, shooterPosition);
+  assert.equal(shooter.hp, health);
+  if (aiPosition) assert.deepEqual({ x: game.tanks[1].x, y: game.tanks[1].y }, aiPosition);
+});
+
 test("imposter words are assigned server-side and only each player's own word is sent", () => {
   const players = makePlayers(10);
   const game = createImposterGame(players, { imposters: 2, rounds: 5, discussionSeconds: 60, votingSeconds: 30, anonymousVotes: true });

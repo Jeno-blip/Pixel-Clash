@@ -1359,26 +1359,6 @@ function App() {
           }}
           onTankShoot={(aimAngle, weapon) => {
             if (soloArcade && arcadeState?.gameType === "tank") {
-              setArcadeState((current) => {
-                if (current?.gameType !== "tank") return current;
-                const self = current.tanks.find((tank) => tank.playerId === current.selfPlayerId);
-                if (!self?.alive) return current;
-                const speed = weapon === "rapid" ? 610 : weapon === "heavy" ? 410 : weapon === "explosive" ? 360 : 520;
-                const damage = weapon === "rapid" ? 8 : weapon === "heavy" ? 40 : weapon === "explosive" ? 25 : 20;
-                const projectile = {
-                  id: `solo-${Date.now()}`,
-                  ownerId: self.playerId,
-                  team: "none",
-                  weapon,
-                  x: self.x + Math.cos(aimAngle) * 31,
-                  y: self.y + Math.sin(aimAngle) * 31,
-                  radius: weapon === "heavy" ? 7 : weapon === "explosive" ? 9 : 4,
-                  vx: Math.cos(aimAngle) * (weapon === "rapid" ? 610 : weapon === "heavy" ? 410 : weapon === "explosive" ? 360 : 520),
-                  vy: Math.sin(aimAngle) * (weapon === "rapid" ? 610 : weapon === "heavy" ? 410 : weapon === "explosive" ? 360 : 520),
-                  damage,
-                };
-                return { ...current, projectiles: [...current.projectiles, projectile], revision: current.revision + 1 };
-              });
               return;
             }
             sendArcadeAction("arcade:tank:shoot", { aimAngle, weapon });
