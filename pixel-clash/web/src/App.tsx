@@ -236,6 +236,8 @@ function applyLocalReactionMove(state: ReactionGameState, playerId: string, row:
   const selected = state.cells[index];
   if (!selected || (selected.ownerId && selected.ownerId !== playerId)) return state;
   const cells = state.cells.map((cell) => ({ ...cell }));
+  const initialCells = cells.map((cell) => ({ ...cell }));
+  const reactionEvents: Array<any> = [{ type: "place", byPlayerId: playerId, index, row, column }];
   cells[index].ownerId = playerId;
   cells[index].orbs += 1;
   const queue = [index];
@@ -253,13 +255,17 @@ function applyLocalReactionMove(state: ReactionGameState, playerId: string, row:
     if (seenStateQueuePairs.has(cycleKey)) return state;
     seenStateQueuePairs.add(cycleKey);
     const neighbors = reactionNeighborsLocal(currentRow, currentColumn, state.rows, state.columns);
+    const beforeOrbs = cell.orbs;
     cell.orbs -= capacity;
     if (cell.orbs === 0) cell.ownerId = null;
     else cell.ownerId = playerId;
+    reactionEvents.push({ type: "explode", byPlayerId: playerId, index: current, row: currentRow, column: currentColumn, beforeOrbs, remainingOrbs: cell.orbs, capacity });
     for (const neighborIndex of neighbors) {
       const neighbor = cells[neighborIndex];
+      const previousOwnerId = neighbor.ownerId;
       neighbor.ownerId = playerId;
       neighbor.orbs += 1;
+      reactionEvents.push({ type: "capture", byPlayerId: playerId, sourceIndex: current, index: neighborIndex, row: Math.floor(neighborIndex / state.columns), column: neighborIndex % state.columns, previousOwnerId, orbs: neighbor.orbs });
       const neighborRow = Math.floor(neighborIndex / state.columns);
       const neighborColumn = neighborIndex % state.columns;
       const neighborCapacity = reactionNeighborsLocal(neighborRow, neighborColumn, state.rows, state.columns).length;
@@ -277,7 +283,7 @@ function applyLocalReactionMove(state: ReactionGameState, playerId: string, row:
   }
   const alive = players.filter((player) => !player.eliminated);
   if (firstPlacementComplete && alive.length <= 1) {
-    return { ...state, cells, players, firstPlacementComplete, status: "finished", winnerPlayerId: alive[0]?.playerId ?? null, turnPlayerId: null, revision: state.revision + 1 };
+    return { ...state, cells, players, firstPlacementComplete, status: "finished", winnerPlayerId: alive[0]?.playerId ?? null, turnPlayerId: null, revision: state.revision + 1, reactionEvents, initialCells };
   }
   const turnOrder = state.turnOrder ?? [];
   const orderLength = turnOrder.length;
@@ -299,6 +305,8 @@ function applyLocalReactionMove(state: ReactionGameState, playerId: string, row:
     turnPlayerId: nextId,
     turnDeadline: Date.now() + (state.turnSeconds ?? 60) * 1000,
     revision: state.revision + 1,
+    reactionEvents,
+    initialCells,
   };
 }
 

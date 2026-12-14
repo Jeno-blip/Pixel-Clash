@@ -109,6 +109,8 @@ test("reaction captured cells explode repeatedly and three-stage chains resolve"
   assert.equal(result.ok, true);
   const explosions = result.game.reactionEvents.filter((event) => event.type === "explode");
   assert.equal(explosions.length >= 3, true);
+  assert.equal(result.game.initialCells.length, game.cells.length);
+  assert.equal(result.game.reactionEvents.filter((event) => event.type === "capture").every((event) => Number.isInteger(event.sourceIndex)), true);
   const totalAfter = result.game.cells.reduce((sum, cell) => sum + cell.orbs, 0);
   assert.equal(totalAfter, totalBefore);
   assert.equal(result.game.cells.every((cell, index) => {

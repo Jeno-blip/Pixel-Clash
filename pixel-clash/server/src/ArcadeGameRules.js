@@ -149,6 +149,7 @@ export function applyReactionMove(game, playerId, row, column, now = Date.now())
   const player = game.players.find((entry) => entry.playerId === playerId);
   if (!player || player.eliminated || !player.connected) return { ok: false, error: "You are not an active player." };
   const cells = game.cells.map((cell) => ({ ...cell }));
+  const initialCells = cells.map((cell) => ({ ...cell }));
   const index = row * game.columns + column;
   const selected = cells[index];
   if (selected.ownerId && selected.ownerId !== playerId) return { ok: false, error: "You cannot place an orb on an opponent's cell." };
@@ -202,6 +203,7 @@ export function applyReactionMove(game, playerId, row, column, now = Date.now())
       reactionEvents.push({
         type: "capture",
         byPlayerId: playerId,
+        sourceIndex: currentIndex,
         index: neighborIndex,
         row: Math.floor(neighborIndex / game.columns),
         column: neighborIndex % game.columns,
@@ -241,6 +243,7 @@ export function applyReactionMove(game, playerId, row, column, now = Date.now())
     moveNumber: game.moveNumber + 1,
     revision: game.revision + 1,
     reactionEvents,
+    initialCells,
     lastMove: { byPlayerId: playerId, row, column, explosions },
   };
   if (firstPlacementComplete && alive.length <= 1) {

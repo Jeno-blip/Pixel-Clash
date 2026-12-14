@@ -331,6 +331,25 @@ kbd { display: inline-block; min-width: 22px; padding: 2px 5px; border: 1px soli
 .reaction-place { animation: reactionPlace 180ms ease-out; }
 .reaction-capture { animation: reactionCapture 220ms ease-out; }
 .reaction-explode { animation: reactionExplode 280ms ease-out; box-shadow: 0 0 18px var(--cyan); }
+.reaction-board { position: relative; }
+.reaction-travel-orb {
+  position: absolute;
+  z-index: 8;
+  left: var(--orb-x);
+  top: var(--orb-y);
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(circle at 35% 30%, #fff, var(--travel-color) 42%, #101523 75%);
+  box-shadow: 0 0 10px var(--travel-color);
+  animation: reactionOrbTravel 180ms ease-in-out forwards;
+}
+@keyframes reactionOrbTravel {
+  0% { left: var(--orb-x); top: var(--orb-y); transform: scale(.7); }
+  100% { left: calc(var(--orb-x) + var(--orb-dx)); top: calc(var(--orb-y) + var(--orb-dy)); transform: scale(.9); }
+}
 @keyframes reactionPlace { 50% { transform: scale(.78); } }
 @keyframes reactionCapture { 50% { transform: scale(1.16); filter: brightness(1.8); } }
 @keyframes reactionExplode { 35% { transform: scale(1.28); filter: brightness(2); } 100% { transform: scale(1); } }

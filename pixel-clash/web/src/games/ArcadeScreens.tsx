@@ -40,8 +40,9 @@ export type ReactionGameState = {
   solo?: boolean;
   difficulty?: "EASY" | "NORMAL" | "HARD";
   humanVoteTarget?: string;
-  reactionEvents?: Array<{ type: "place" | "explode" | "capture"; index: number; row: number; column: number }>;
+  reactionEvents?: Array<{ type: "place" | "explode" | "capture"; byPlayerId?: string; sourceIndex?: number; index: number; row: number; column: number; orbs?: number; capacity?: number }>;
   lastMove?: { byPlayerId: string; row: number; column: number; explosions: number };
+  initialCells?: Array<{ ownerId: string | null; orbs: number }>;
 };
 
 function tankPointLocal(x: number, y: number, radius: number, obstacles: Array<{ x: number; y: number; width: number; height: number }>) {
@@ -526,6 +527,8 @@ function ReactionMatch({ room, state, error, onMove, onLeave }: {
 }) {
   const [now, setNow] = useState(Date.now());
   const [reactionEventIndex, setReactionEventIndex] = useState(-1);
+  const [displayCells, setDisplayCells] = useState(state.cells);
+  const [travellingOrbs, setTravellingOrbs] = useState<Array<{ id: string; sourceIndex: number; destinationIndex: number; color: string }>>([]);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
@@ -533,21 +536,58 @@ function ReactionMatch({ room, state, error, onMove, onLeave }: {
   useEffect(() => {
     if (!state.reactionEvents?.length) {
       setReactionEventIndex(-1);
+      setDisplayCells(state.cells);
+      setTravellingOrbs([]);
       return;
     }
-    setReactionEventIndex(0);
     const events = state.reactionEvents;
-    let index = 0;
-    const timer = window.setInterval(() => {
-      index += 1;
-      if (index >= events.length) {
-        window.clearInterval(timer);
+    let cancelled = false;
+    const timers: number[] = [];
+    const schedule = (callback: () => void, delay: number) => {
+      const timer = window.setTimeout(callback, delay);
+      timers.push(timer);
+    };
+    setDisplayCells(state.initialCells?.map((cell) => ({ ...cell })) ?? state.cells.map((cell) => ({ ...cell })));
+    let stageDelay = 0;
+    events.forEach((event, eventIndex) => {
+      schedule(() => {
+        if (cancelled) return;
+        setReactionEventIndex(eventIndex);
+        const player = state.players.find((entry) => entry.playerId === event.byPlayerId);
+        if (event.type === "place") {
+          setDisplayCells((cells) => cells.map((cell, index) => index === event.index
+            ? { ownerId: event.byPlayerId ?? cell.ownerId, orbs: cell.orbs + 1 }
+            : cell));
+        } else if (event.type === "explode") {
+          setDisplayCells((cells) => cells.map((cell, index) => index === event.index
+            ? { ownerId: cell.orbs - (event.capacity ?? 0) === 0 ? null : event.byPlayerId ?? cell.ownerId, orbs: Math.max(0, cell.orbs - (event.capacity ?? 0)) }
+            : cell));
+        } else if (event.type === "capture") {
+          const sourceIndex = event.sourceIndex ?? event.index;
+          const orbId = `${state.revision}-${eventIndex}-${event.index}`;
+          setTravellingOrbs((orbs) => [...orbs, { id: orbId, sourceIndex, destinationIndex: event.index, color: player?.color ?? "#66d8ee" }]);
+          schedule(() => {
+            if (cancelled) return;
+            setTravellingOrbs((orbs) => orbs.filter((orb) => orb.id !== orbId));
+            setDisplayCells((cells) => cells.map((cell, index) => index === event.index
+              ? { ownerId: event.byPlayerId ?? player?.playerId ?? cell.ownerId, orbs: (cell.orbs ?? 0) + 1 }
+              : cell));
+          }, 180);
+        }
+      }, stageDelay);
+      stageDelay += event.type === "capture" ? 260 : event.type === "explode" ? 180 : 100;
+    });
+    schedule(() => {
+      if (cancelled) return;
         setReactionEventIndex(-1);
-      } else {
-        setReactionEventIndex(index);
-      }
-    }, 110);
-    return () => window.clearInterval(timer);
+      setTravellingOrbs([]);
+      setDisplayCells(state.cells);
+    }, stageDelay + 220);
+    return () => {
+      cancelled = true;
+      timers.forEach((timer) => window.clearTimeout(timer));
+      setTravellingOrbs([]);
+    };
   }, [state.revision, state.reactionEvents]);
   useEffect(() => {
     if (!state.solo || state.status !== "playing") return;
@@ -609,7 +649,29 @@ function ReactionMatch({ room, state, error, onMove, onLeave }: {
       <p className="muted">{state.firstPlacementComplete ? "Own territory, build orbs, and trigger chain reactions to take cells." : "Opening turns: every player must place at least one orb before eliminations begin."}</p>
       <div className="reaction-board-scroll">
         <div className="reaction-board" style={{ gridTemplateColumns: `repeat(${state.columns}, minmax(27px, 1fr))`, minWidth: `${state.columns * 31}px` }}>
-          {state.cells.map((cell, index) => {
+          {travellingOrbs.map((orb) => {
+            const sourceRow = Math.floor(orb.sourceIndex / state.columns);
+            const sourceColumn = orb.sourceIndex % state.columns;
+            const destinationRow = Math.floor(orb.destinationIndex / state.columns);
+            const destinationColumn = orb.destinationIndex % state.columns;
+            const dx = ((destinationColumn - sourceColumn) / state.columns) * 100;
+            const dy = ((destinationRow - sourceRow) / state.rows) * 100;
+            return (
+              <i
+                aria-hidden="true"
+                className="reaction-travel-orb"
+                key={orb.id}
+                style={{
+                  "--orb-x": `${sourceColumn * (100 / state.columns) + (100 / state.columns) / 2}%`,
+                  "--orb-y": `${sourceRow * (100 / state.rows) + (100 / state.rows) / 2}%`,
+                  "--orb-dx": `${dx}%`,
+                  "--orb-dy": `${dy}%`,
+                  "--travel-color": orb.color,
+                } as CSSProperties}
+              />
+            );
+          })}
+          {displayCells.map((cell, index) => {
             const row = Math.floor(index / state.columns);
             const column = index % state.columns;
             const owner = state.players.find((player) => player.playerId === cell.ownerId);
@@ -659,16 +721,20 @@ function TankMatch({ room, state: incomingState, error, onInput, onShoot, onLeav
   const lastFireAtRef = useRef(0);
   useEffect(() => { pausedRef.current = paused; }, [paused]);
   useEffect(() => {
+    canvasRef.current?.focus();
     const down = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
-      const key = event.key.toLowerCase();
-      if (["w", "s", "a", "d", " ", "shift", "arrowup", "arrowdown", "arrowleft", "arrowright", "escape"].includes(key) || /^[1-4]$/.test(event.key)) event.preventDefault();
+      const key = event.code === "Space" ? " " : event.key.toLowerCase();
+      if (["w", "s", "a", "d", " ", "shift", "arrowup", "arrowdown", "arrowleft", "arrowright", "escape"].includes(key) || /^[1-4]$/.test(event.key)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
       if (key === "escape") {
         if (!event.repeat) setPaused((value) => !value);
         return;
       }
-      keysRef.current.add(event.key.toLowerCase());
+      keysRef.current.add(key);
       if (event.key === "1") weaponRef.current = "cannon";
       if (event.key === "2") weaponRef.current = "rapid";
       if (event.key === "3") weaponRef.current = "heavy";
@@ -684,12 +750,19 @@ function TankMatch({ room, state: incomingState, error, onInput, onShoot, onLeav
         }
       }
     };
-    const up = (event: KeyboardEvent) => keysRef.current.delete(event.key.toLowerCase());
-    window.addEventListener("keydown", down);
-    window.addEventListener("keyup", up);
+    const up = (event: KeyboardEvent) => {
+      const key = event.code === "Space" ? " " : event.key.toLowerCase();
+      keysRef.current.delete(key);
+      if (["w", "s", "a", "d", " ", "shift", "arrowup", "arrowdown", "arrowleft", "arrowright", "escape"].includes(key)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener("keydown", down, true);
+    window.addEventListener("keyup", up, true);
     return () => {
-      window.removeEventListener("keydown", down);
-      window.removeEventListener("keyup", up);
+      window.removeEventListener("keydown", down, true);
+      window.removeEventListener("keyup", up, true);
     };
   }, []);
   useEffect(() => {
@@ -921,6 +994,7 @@ function TankMatch({ room, state: incomingState, error, onInput, onShoot, onLeav
         width={1200}
         height={700}
         tabIndex={0}
+        onPointerDown={(event) => event.currentTarget.focus()}
       />
       <div className="tank-action-row">
         <button type="button" className="primary-button" onClick={shoot}>FIRE</button>
