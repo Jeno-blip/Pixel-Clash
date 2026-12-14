@@ -162,25 +162,22 @@ export function applyReactionMove(game, playerId, row, column, now = Date.now())
     column,
   }];
   const queue = [index];
-  const seenStates = new Set();
+  const seenStateQueuePairs = new Set();
   let explosions = 0;
   while (queue.length) {
-    const currentIndex = queue[0];
-    let unstable = false;
-    queue.shift();
+    const currentIndex = queue.shift();
     const currentRow = Math.floor(currentIndex / game.columns);
     const currentColumn = currentIndex % game.columns;
     const cell = cells[currentIndex];
     const capacity = reactionCapacity(currentRow, currentColumn, game.rows, game.columns);
     if (cell.orbs < capacity) continue;
-    unstable = true;
-    if (unstable) {
-      const stateSignature = cells.map((entry) => `${entry.ownerId ?? "-"}:${entry.orbs}`).join("|");
-      if (seenStates.has(stateSignature)) {
-        return { ok: false, error: "The chain reaction entered a non-terminating configuration." };
-      }
-      seenStates.add(stateSignature);
+    const stateSignature = cells.map((entry) => `${entry.ownerId ?? "-"}:${entry.orbs}`).join("|");
+    const queueSignature = [...queue].sort((a, b) => a - b).join(",");
+    const cycleKey = `${stateSignature}|${queueSignature}|${currentIndex}`;
+    if (seenStateQueuePairs.has(cycleKey)) {
+      return { ok: false, error: "The chain reaction entered a non-terminating configuration." };
     }
+    seenStateQueuePairs.add(cycleKey);
     explosions += 1;
     const neighbors = reactionNeighbors(currentRow, currentColumn, game.rows, game.columns);
     const beforeOrbs = cell.orbs;

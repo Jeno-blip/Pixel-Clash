@@ -302,6 +302,15 @@ kbd { display: inline-block; min-width: 22px; padding: 2px 5px; border: 1px soli
 .tank-hud span { color: var(--muted); font: 9px "DM Mono", monospace; }
 .tank-canvas { display: block; width: 100%; max-height: 68vh; border: 1px solid rgba(102,216,238,.28); background: #c79b62; cursor: crosshair; image-rendering: pixelated; }
 .tank-controls { margin-top: 8px; text-align: center; color: var(--muted); font: 9px "DM Mono", monospace; }
+.tank-action-row { display: flex; gap: 8px; margin-top: 10px; }
+.tank-action-row button { flex: 1; margin: 0; }
+.tank-pause { position: relative; display: flex; justify-content: space-between; align-items: center; margin-top: 8px; padding: 10px; border: 1px solid rgba(255,211,123,.35); background: rgba(16,21,35,.96); }
+.reaction-place { animation: reactionPlace 180ms ease-out; }
+.reaction-capture { animation: reactionCapture 220ms ease-out; }
+.reaction-explode { animation: reactionExplode 280ms ease-out; box-shadow: 0 0 18px var(--cyan); }
+@keyframes reactionPlace { 50% { transform: scale(.78); } }
+@keyframes reactionCapture { 50% { transform: scale(1.16); filter: brightness(1.8); } }
+@keyframes reactionExplode { 35% { transform: scale(1.28); filter: brightness(2); } 100% { transform: scale(1); } }
 .arcade-mode-select { grid-column: 1 / -1; display: flex; gap: 8px; margin-bottom: 12px; }
 .arcade-mode-select button { flex: 1; }
 .reaction-scoreboard { display: flex; flex-wrap: wrap; gap: 8px; margin: 20px 0 12px; }

@@ -97,6 +97,37 @@ test("reaction server validates turns and cell ownership, then resolves corner e
   assert.deepEqual(chain.game.cells[9], { ownerId: chainPlayerId, orbs: 1 });
 });
 
+test("reaction captured cells explode repeatedly and three-stage chains resolve", () => {
+  const game = createReactionGame(makePlayers(2), "small");
+  const attacker = game.turnPlayerId;
+  const defender = game.turnOrder.find((id) => id !== attacker);
+  game.cells[0] = { ownerId: attacker, orbs: 1 };
+  game.cells[1] = { ownerId: defender, orbs: 2 };
+  game.cells[2] = { ownerId: defender, orbs: 2 };
+  const totalBefore = game.cells.reduce((sum, cell) => sum + cell.orbs, 0) + 1;
+  const result = applyReactionMove(game, attacker, 0, 0, 4500);
+  assert.equal(result.ok, true);
+  const explosions = result.game.reactionEvents.filter((event) => event.type === "explode");
+  assert.equal(explosions.length >= 3, true);
+  const totalAfter = result.game.cells.reduce((sum, cell) => sum + cell.orbs, 0);
+  assert.equal(totalAfter, totalBefore);
+  assert.equal(result.game.cells.every((cell, index) => {
+    const row = Math.floor(index / result.game.columns);
+    const column = index % result.game.columns;
+    return cell.orbs < getReactionCapacityForTest(result.game, index);
+  }), true);
+});
+
+test("one reaction cell can explode more than once in a single move", () => {
+  const game = createReactionGame(makePlayers(2), "small");
+  const playerId = game.turnPlayerId;
+  game.cells[0] = { ownerId: playerId, orbs: 3 };
+  const result = applyReactionMove(game, playerId, 0, 0, 4550);
+  assert.equal(result.ok, true);
+  const repeated = result.game.reactionEvents.filter((event) => event.type === "explode" && event.index === 0);
+  assert.equal(repeated.length >= 2, true);
+});
+
 test("reaction move logs multi-stage captures and conserves orbs", () => {
   const game = createReactionGame(makePlayers(2), "small");
   const attacker = game.turnPlayerId;

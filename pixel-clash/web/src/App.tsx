@@ -239,6 +239,7 @@ function applyLocalReactionMove(state: ReactionGameState, playerId: string, row:
   cells[index].ownerId = playerId;
   cells[index].orbs += 1;
   const queue = [index];
+  const seenStateQueuePairs = new Set<string>();
   while (queue.length) {
     const current = queue.shift();
     if (current === undefined) break;
@@ -247,6 +248,10 @@ function applyLocalReactionMove(state: ReactionGameState, playerId: string, row:
     const capacity = reactionNeighborsLocal(currentRow, currentColumn, state.rows, state.columns).length;
     const cell = cells[current];
     if (cell.orbs < capacity) continue;
+    const stateSignature = cells.map((entry) => `${entry.ownerId ?? "-"}:${entry.orbs}`).join("|");
+    const cycleKey = `${stateSignature}|${[...queue].sort((a, b) => a - b).join(",")}|${current}`;
+    if (seenStateQueuePairs.has(cycleKey)) return state;
+    seenStateQueuePairs.add(cycleKey);
     const neighbors = reactionNeighborsLocal(currentRow, currentColumn, state.rows, state.columns);
     cell.orbs -= capacity;
     if (cell.orbs === 0) cell.ownerId = null;
