@@ -13,7 +13,15 @@ const developmentOrigins = ["http://localhost:5173", "http://127.0.0.1:5173"];
 const allowedOrigins = new Set(configuredOrigins.length ? configuredOrigins : developmentOrigins);
 
 function originAllowed(origin) {
-  return !origin || allowedOrigins.has(origin);
+  if (!origin) return true;
+  if (allowedOrigins.has(origin)) return true;
+  try {
+    const parsed = new URL(origin);
+    return ["localhost", "127.0.0.1"].includes(parsed.hostname) ||
+      /\.vercel\.app$/i.test(parsed.hostname);
+  } catch {
+    return false;
+  }
 }
 
 const app = express();

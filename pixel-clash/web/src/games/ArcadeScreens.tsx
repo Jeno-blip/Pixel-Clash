@@ -508,13 +508,14 @@ type ArcadeMatchProps = {
   onChat: (text: string) => void;
   onReport: (playerId: string) => void;
   onLeave: () => void;
+  onRestart: () => void;
   onBackToLobby: () => void;
 };
 
-export function ArcadeMatch({ room, state, error, onReactionMove, onTankInput, onTankShoot, onClue, onVote, onChat, onReport, onLeave, onBackToLobby }: ArcadeMatchProps) {
+export function ArcadeMatch({ room, state, error, onReactionMove, onTankInput, onTankShoot, onClue, onVote, onChat, onReport, onLeave, onRestart, onBackToLobby }: ArcadeMatchProps) {
   if (!state) return <section className="content-card arcade-match"><div className="game-loading">SYNCING AUTHORITATIVE MATCH STATE…</div></section>;
   if (state.gameType === "reaction") return <ReactionMatch room={room} state={state} error={error} onMove={onReactionMove} onLeave={onLeave} />;
-  if (state.gameType === "tank") return <TankMatch room={room} state={state} error={error} onInput={onTankInput} onShoot={onTankShoot} onLeave={onLeave} />;
+  if (state.gameType === "tank") return <TankMatch room={room} state={state} error={error} onInput={onTankInput} onShoot={onTankShoot} onLeave={onLeave} onRestart={onRestart} />;
   return <ImposterMatch room={room} state={state} error={error} onClue={onClue} onVote={onVote} onChat={onChat} onReport={onReport} onLeave={onLeave} onBackToLobby={onBackToLobby} />;
 }
 
@@ -701,13 +702,14 @@ function ReactionMatch({ room, state, error, onMove, onLeave }: {
   );
 }
 
-function TankMatch({ room, state: incomingState, error, onInput, onShoot, onLeave }: {
+function TankMatch({ room, state: incomingState, error, onInput, onShoot, onLeave, onRestart }: {
   room: ArcadeRoom;
   state: TankGameState;
   error: string;
   onInput: (input: Record<string, number | boolean | null>) => void;
   onShoot: (aimAngle: number, weapon: string) => void;
   onLeave: () => void;
+  onRestart: () => void;
 }) {
   const [state, setState] = useState(incomingState);
   useEffect(() => setState(incomingState), [incomingState]);
@@ -719,6 +721,11 @@ function TankMatch({ room, state: incomingState, error, onInput, onShoot, onLeav
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
   const lastFireAtRef = useRef(0);
+  const [restartConfirm, setRestartConfirm] = useState(false);
+  const onShootRef = useRef(onShoot);
+  const onRestartRef = useRef(onRestart);
+  useEffect(() => { onShootRef.current = onShoot; }, [onShoot]);
+  useEffect(() => { onRestartRef.current = onRestart; }, [onRestart]);
   useEffect(() => { pausedRef.current = paused; }, [paused]);
   useEffect(() => {
     canvasRef.current?.focus();
@@ -726,7 +733,7 @@ function TankMatch({ room, state: incomingState, error, onInput, onShoot, onLeav
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
       const key = event.code === "Space" ? " " : event.key.toLowerCase();
-      if (["w", "s", "a", "d", " ", "shift", "arrowup", "arrowdown", "arrowleft", "arrowright", "escape"].includes(key) || /^[1-4]$/.test(event.key)) {
+      if (["w", "s", "a", "d", " ", "shift", "r", "arrowup", "arrowdown", "arrowleft", "arrowright", "escape"].includes(key) || /^[1-4]$/.test(event.key)) {
         event.preventDefault();
         event.stopPropagation();
       }
@@ -734,26 +741,30 @@ function TankMatch({ room, state: incomingState, error, onInput, onShoot, onLeav
         if (!event.repeat) setPaused((value) => !value);
         return;
       }
+      if (event.code === "KeyR") {
+        if (!event.repeat) setRestartConfirm(true);
+        return;
+      }
       keysRef.current.add(key);
       if (event.key === "1") weaponRef.current = "cannon";
       if (event.key === "2") weaponRef.current = "rapid";
       if (event.key === "3") weaponRef.current = "heavy";
       if (event.key === "4") weaponRef.current = "explosive";
-      if (key === " " && !event.repeat && !pausedRef.current) {
+      if (key === " " && !pausedRef.current) {
         const now = Date.now();
         const cooldown = weaponRef.current === "rapid" ? 200
           : weaponRef.current === "heavy" ? 2000
             : weaponRef.current === "explosive" ? 3000 : 800;
         if (now - lastFireAtRef.current >= cooldown) {
           lastFireAtRef.current = now;
-          onShoot(aimRef.current, weaponRef.current);
+          onShootRef.current(aimRef.current, weaponRef.current);
         }
       }
     };
     const up = (event: KeyboardEvent) => {
       const key = event.code === "Space" ? " " : event.key.toLowerCase();
       keysRef.current.delete(key);
-      if (["w", "s", "a", "d", " ", "shift", "arrowup", "arrowdown", "arrowleft", "arrowright", "escape"].includes(key)) {
+      if (["w", "s", "a", "d", " ", "shift", "r", "arrowup", "arrowdown", "arrowleft", "arrowright", "escape"].includes(key)) {
         event.preventDefault();
         event.stopPropagation();
       }
@@ -999,8 +1010,21 @@ function TankMatch({ room, state: incomingState, error, onInput, onShoot, onLeav
       <div className="tank-action-row">
         <button type="button" className="primary-button" onClick={shoot}>FIRE</button>
         <button type="button" className="secondary-button" onClick={() => setPaused((value) => !value)}>{paused ? "RESUME" : "PAUSE"}</button>
+        <button type="button" className="secondary-button" onClick={() => setRestartConfirm(true)}>RESTART</button>
       </div>
       {paused && <div className="tank-pause"><span className="eyebrow">MATCH PAUSED</span><button type="button" className="primary-button" onClick={() => setPaused(false)}>RESUME</button></div>}
+      {restartConfirm && (
+        <div className="tank-pause tank-restart-confirm" role="dialog" aria-modal="true" aria-label="Restart match confirmation">
+          <span className="eyebrow">RESTART MATCH?</span>
+          <div>
+            <button type="button" className="secondary-button" onClick={() => setRestartConfirm(false)}>CANCEL</button>
+            <button type="button" className="primary-button" onClick={() => {
+              setRestartConfirm(false);
+              onRestartRef.current();
+            }}>RESTART</button>
+          </div>
+        </div>
+      )}
       <div className="tank-controls">W/S MOVE · A/D ROTATE TANK · LEFT/RIGHT ROTATE TURRET · UP/DOWN FINE AIM · SPACE FIRE · 1-4 WEAPON · SHIFT BOOST · ESC PAUSE</div>
       {state.status === "finished" && <div className="arcade-result"><span className="eyebrow">MATCH COMPLETE</span><h3>{state.winnerName ?? (state.winnerTeam ? `${state.winnerTeam.toUpperCase()} TEAM WINS` : "MATCH DRAW")}</h3><button className="primary-button" onClick={onLeave}>RETURN TO GAME LIBRARY</button></div>}
     </section>

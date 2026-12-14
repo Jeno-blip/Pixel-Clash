@@ -82,8 +82,21 @@ const PROFILE_KEY = "pixel-clash-browser-profile-v1";
 const ROOM_KEY = "pixel-clash-active-room-v1";
 const ARCADE_ROOM_KEY = "pixel-game-active-arcade-room-v1";
 const MAX_SAVED_CHARACTERS = 8;
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL?.trim()
-  || (import.meta.env.DEV ? "http://localhost:3001" : "https://pixel-clash-vvr5.onrender.com");
+const SOCKET_URL = (() => {
+  const configured = import.meta.env.VITE_SOCKET_URL?.trim()
+    || (import.meta.env.DEV ? "http://localhost:3001" : "https://pixel-clash-vvr5.onrender.com");
+  try {
+    const url = new URL(configured);
+    const normalizedPath = url.pathname.replace(/\/socket\.io\/?$/, "").replace(/\/+$/, "");
+    url.pathname = normalizedPath || "/";
+    if (url.pathname === "/") url.pathname = "";
+    url.search = "";
+    url.hash = "";
+    return url.origin + (url.pathname ? url.pathname : "");
+  } catch {
+    return configured.replace(/\/+$/, "");
+  }
+})();
 
 function getSavedArcadeRoom(): { gameType: ArcadeGameType; roomCode: string } | null {
   try {
@@ -524,6 +537,9 @@ function App() {
     const newSocket = io(SOCKET_URL, {
       auth: { playerToken: profile.playerToken },
       reconnection: true,
+      reconnectionAttempts: 20,
+      reconnectionDelay: 500,
+      reconnectionDelayMax: 5000,
       timeout: 8_000,
       transports: ["websocket", "polling"],
       tryAllTransports: true,
@@ -1410,6 +1426,17 @@ function App() {
           }}
           onReport={(targetPlayerId) => sendArcadeAction("arcade:imposter:report", { targetPlayerId, reason: "In-game report" })}
           onLeave={closeArcadeRoom}
+          onRestart={() => {
+            if (soloArcade && arcadeRoom?.gameType === "tank") {
+              startArcadeSolo(arcadeRoom.settings);
+              return;
+            }
+            if (arcadeRoom?.status === "finished") {
+              sendArcadeAction("arcade:restart");
+            } else {
+              setArcadeNotice("Restart is only available after the tank match ends or by the match host.");
+            }
+          }}
           onBackToLobby={() => sendArcadeAction("arcade:restart")}
         />
       )}

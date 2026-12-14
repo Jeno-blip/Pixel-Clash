@@ -328,6 +328,8 @@ kbd { display: inline-block; min-width: 22px; padding: 2px 5px; border: 1px soli
 .tank-action-row { display: flex; gap: 8px; margin-top: 10px; }
 .tank-action-row button { flex: 1; margin: 0; }
 .tank-pause { position: relative; display: flex; justify-content: space-between; align-items: center; margin-top: 8px; padding: 10px; border: 1px solid rgba(255,211,123,.35); background: rgba(16,21,35,.96); }
+.tank-restart-confirm { justify-content: space-between; }
+.tank-restart-confirm > div { display: flex; gap: 8px; }
 .reaction-place { animation: reactionPlace 180ms ease-out; }
 .reaction-capture { animation: reactionCapture 220ms ease-out; }
 .reaction-explode { animation: reactionExplode 280ms ease-out; box-shadow: 0 0 18px var(--cyan); }
