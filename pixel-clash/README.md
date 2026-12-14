@@ -38,6 +38,11 @@ Pixel Tank Battle is a 2-12 player real-time tank arena with Free for All,
 Team Deathmatch, and Practice modes, five selectable maps, server-validated
 movement and shooting, projectiles, armor damage, respawning, and match results.
 
+Pixel Reaction, Pixel Imposter, and Pixel Tank Battle also provide offline
+Solo VS AI sessions with Easy, Normal, and Hard difficulty. AI opponents use
+the same board reactions, word-phase rules, and tank movement/collision system;
+no multiplayer server or paid external API is required for solo play.
+
 Combat combos work in Solo, Adventure, Training, and online matches: press
 `J, J, K` for Dragon Strike, `K, K, U` for Lightning Kick, `Shift+J+K` for
 Shadow Rush, `O` for Spirit Blast, and `P` for the secondary skill. `I` uses

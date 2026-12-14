@@ -219,6 +219,84 @@ const DEFAULT_ROOM_OPTIONS = {
   respawnDelay: 5,
 };
 
+const AI_NAMES = ["BOT_ALPHA", "BOT_BLAZE", "BOT_SHADOW", "BOT_VOLT", "BOT_TITAN", "BOT_ECHO", "BOT_NOVA", "BOT_RYUEN", "BOT_VIPER", "BOT_ZERO", "BOT_PIXEL"];
+
+function reactionNeighborsLocal(row: number, column: number, rows: number, columns: number) {
+  const neighbors: number[] = [];
+  if (row > 0) neighbors.push((row - 1) * columns + column);
+  if (row < rows - 1) neighbors.push((row + 1) * columns + column);
+  if (column > 0) neighbors.push(row * columns + column - 1);
+  if (column < columns - 1) neighbors.push(row * columns + column + 1);
+  return neighbors;
+}
+
+function applyLocalReactionMove(state: ReactionGameState, playerId: string, row: number, column: number): ReactionGameState {
+  if (state.status !== "playing" || state.turnPlayerId !== playerId) return state;
+  const index = row * state.columns + column;
+  const selected = state.cells[index];
+  if (!selected || (selected.ownerId && selected.ownerId !== playerId)) return state;
+  const cells = state.cells.map((cell) => ({ ...cell }));
+  cells[index].ownerId = playerId;
+  cells[index].orbs += 1;
+  const queue = [index];
+  while (queue.length) {
+    const current = queue.shift();
+    if (current === undefined) break;
+    const currentRow = Math.floor(current / state.columns);
+    const currentColumn = current % state.columns;
+    const capacity = reactionNeighborsLocal(currentRow, currentColumn, state.rows, state.columns).length;
+    const cell = cells[current];
+    if (cell.orbs < capacity) continue;
+    const neighbors = reactionNeighborsLocal(currentRow, currentColumn, state.rows, state.columns);
+    cell.orbs -= capacity;
+    if (cell.orbs === 0) cell.ownerId = null;
+    else cell.ownerId = playerId;
+    for (const neighborIndex of neighbors) {
+      const neighbor = cells[neighborIndex];
+      neighbor.ownerId = playerId;
+      neighbor.orbs += 1;
+      const neighborRow = Math.floor(neighborIndex / state.columns);
+      const neighborColumn = neighborIndex % state.columns;
+      const neighborCapacity = reactionNeighborsLocal(neighborRow, neighborColumn, state.rows, state.columns).length;
+      if (neighbor.orbs >= neighborCapacity) queue.push(neighborIndex);
+    }
+    if (cell.orbs >= capacity) queue.push(current);
+  }
+  const players = state.players.map((player) => ({ ...player }));
+  players.find((player) => player.playerId === playerId)!.hasPlaced = true;
+  const firstPlacementComplete = players.every((player) => player.eliminated || player.hasPlaced);
+  if (firstPlacementComplete) {
+    for (const player of players) {
+      if (!player.eliminated && !cells.some((cell) => cell.ownerId === player.playerId && cell.orbs > 0)) player.eliminated = true;
+    }
+  }
+  const alive = players.filter((player) => !player.eliminated);
+  if (firstPlacementComplete && alive.length <= 1) {
+    return { ...state, cells, players, firstPlacementComplete, status: "finished", winnerPlayerId: alive[0]?.playerId ?? null, turnPlayerId: null, revision: state.revision + 1 };
+  }
+  const turnOrder = state.turnOrder ?? [];
+  const orderLength = turnOrder.length;
+  const currentIndex = turnOrder.indexOf(playerId);
+  let nextId: string | null = null;
+  if (orderLength) {
+    for (let offset = 1; offset <= orderLength; offset += 1) {
+      const candidateId = turnOrder[(currentIndex + offset + orderLength) % orderLength];
+      const candidate = players.find((player) => player.playerId === candidateId);
+      if (candidate && !candidate.eliminated) nextId = candidateId;
+      if (nextId) break;
+    }
+  }
+  return {
+    ...state,
+    cells,
+    players,
+    firstPlacementComplete,
+    turnPlayerId: nextId,
+    turnDeadline: Date.now() + (state.turnSeconds ?? 60) * 1000,
+    revision: state.revision + 1,
+  };
+}
+
 function App() {
   const [profile, setProfile] = useState<Profile>(loadProfile);
   const [nicknameDraft, setNicknameDraft] = useState(profile.displayName);
@@ -255,6 +333,8 @@ function App() {
   const [arcadeRoom, setArcadeRoom] = useState<ArcadeRoom | null>(null);
   const [arcadePlayerId, setArcadePlayerId] = useState<string | null>(null);
   const [arcadeState, setArcadeState] = useState<ReactionGameState | ImposterGameState | TankGameState | null>(null);
+  const [soloArcade, setSoloArcade] = useState(false);
+  const [arcadeInitialMode, setArcadeInitialMode] = useState<"solo" | "online">("solo");
   const [arcadeError, setArcadeError] = useState("");
   const [arcadeNotice, setArcadeNotice] = useState("");
 
@@ -301,6 +381,125 @@ function App() {
   useEffect(() => {
     localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
   }, [profile]);
+
+  useEffect(() => {
+    if (!soloArcade || arcadeState?.gameType !== "reaction") return;
+    const timer = window.setInterval(() => {
+      setArcadeState((current) => {
+        if (current?.gameType !== "reaction" || current.status !== "playing" || current.turnDeadline > Date.now()) return current;
+        const turnOrder = current.turnOrder ?? [];
+        const index = turnOrder.indexOf(current.turnPlayerId ?? "");
+        for (let offset = 1; offset <= turnOrder.length; offset += 1) {
+          const nextId = turnOrder[(index + offset + turnOrder.length) % turnOrder.length];
+          const next = current.players.find((player) => player.playerId === nextId);
+          if (next && !next.eliminated) {
+            return { ...current, turnPlayerId: nextId, turnDeadline: Date.now() + (current.turnSeconds ?? 60) * 1000, revision: current.revision + 1 };
+          }
+        }
+        return current;
+      });
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [soloArcade, arcadeState?.gameType]);
+
+  useEffect(() => {
+    if (!soloArcade || arcadeState?.gameType !== "imposter") return;
+    const timer = window.setInterval(() => {
+      setArcadeState((current) => {
+        if (current?.gameType !== "imposter" || current.status === "finished") return current;
+        const now = Date.now();
+        if (current.phase === "reveal" && now >= current.phaseDeadline) {
+          const active = current.players.filter((player) => !player.eliminated);
+          return { ...current, phase: "clues", clueTurnPlayerId: active[0]?.playerId ?? null, phaseDeadline: now + 30000, revision: current.revision + 1 };
+        }
+        if (current.phase === "clues") {
+          const cluePlayer = current.players.find((player) => player.playerId === current.clueTurnPlayerId);
+          if (!cluePlayer) {
+            return { ...current, phase: "discussion", phaseDeadline: now + 60000, revision: current.revision + 1 };
+          }
+          if (cluePlayer.isAI) {
+            const word = current.roles?.find((role) => role.playerId === cluePlayer.playerId)?.word ?? current.secretWord ?? "mystery";
+            const templates = word === "APPLE"
+              ? ["It grows on trees.", "It can be crisp and sweet.", "It is a type of fruit."]
+              : word === "PEAR"
+                ? ["It is shaped a little differently.", "It grows on a tree.", "It can be eaten fresh."]
+                : ["It can be found nearby.", "It has a familiar shape.", "You might recognize it quickly."];
+            const text = templates[Math.floor(Math.random() * templates.length)];
+            const players = current.players.map((player) => player.playerId === cluePlayer.playerId ? { ...player, hasClue: true } : player);
+            const currentIndex = current.players.findIndex((player) => player.playerId === cluePlayer.playerId);
+            const next = players.slice(currentIndex + 1).find((player) => !player.eliminated);
+            return {
+              ...current,
+              players,
+              clues: [...current.clues, { playerId: cluePlayer.playerId, name: cluePlayer.name, text, round: current.round }],
+              clueTurnPlayerId: next?.playerId ?? null,
+              phase: next ? "clues" : "discussion",
+              phaseDeadline: next ? now + 30000 : now + 60000,
+              revision: current.revision + 1,
+            };
+          }
+        }
+        if (current.phase === "discussion" && now >= current.phaseDeadline) {
+          const aiMessages = current.players.filter((player) => player.isAI && !player.eliminated).slice(0, 3).map((player, index) => ({
+            messageId: `ai-${now}-${index}`,
+            playerId: player.playerId,
+            name: player.name,
+            text: ["That clue feels too generic.", "I am unsure about the first description.", "Someone may be hiding their true word.", "We should compare every clue."][Math.floor(Math.random() * 4)],
+            createdAt: now,
+            round: current.round,
+          }));
+          return { ...current, chat: [...current.chat, ...aiMessages], phase: "voting", phaseDeadline: now + 45000, revision: current.revision + 1 };
+        }
+        if (current.phase === "discussion" && current.chat.length < 6) {
+          const ai = current.players.find((player) => player.isAI && !player.eliminated);
+          if (ai) {
+            const messages = ["The clues did not mention a clear detail.", "I need to think about who sounds uncertain.", "That description could apply to several choices."];
+            return {
+              ...current,
+              chat: [...current.chat, { messageId: `ai-chat-${now}`, playerId: ai.playerId, name: ai.name, text: messages[current.chat.length % messages.length], createdAt: now, round: current.round }],
+              revision: current.revision + 1,
+            };
+          }
+        }
+        if (current.phase === "voting" && now >= current.phaseDeadline) {
+          const active = current.players.filter((player) => !player.eliminated);
+          const imposters = current.roles?.filter((role) => role.isImposter).map((role) => role.playerId) ?? [];
+          const aiTargets = active.filter((player) => player.isAI).map((player, index) =>
+            active[(index + 1) % active.length]?.playerId ?? active[0].playerId);
+          if (current.humanVoteTarget) aiTargets.push(current.humanVoteTarget);
+          const targetCounts = new Map<string, number>();
+          for (const target of aiTargets) targetCounts.set(target, (targetCounts.get(target) ?? 0) + 1);
+          let targetId: string | null = null;
+          let highest = 0;
+          for (const [candidate, count] of targetCounts) {
+            if (count > highest) {
+              highest = count;
+              targetId = candidate;
+            }
+          }
+          const target = active.find((player) => player.playerId === targetId);
+          const players = target ? current.players.map((player) => player.playerId === target.playerId ? { ...player, eliminated: true } : player) : current.players;
+          const targetWasImposter = Boolean(target && imposters.includes(target.playerId));
+          const remainingImposters = players.filter((player) => !player.eliminated && imposters.includes(player.playerId)).length;
+          const remainingNormals = players.filter((player) => !player.eliminated && !imposters.includes(player.playerId)).length;
+          const winner = remainingImposters === 0 ? "normal" : remainingImposters >= remainingNormals ? "imposter" : null;
+          return {
+            ...current,
+            players,
+            phase: winner ? "finished" : "results",
+            status: winner ? "finished" : current.status,
+            winner,
+            lastVotedOut: target?.playerId ?? null,
+            lastVotedWasImposter: target ? targetWasImposter : null,
+            phaseDeadline: winner ? 0 : now + 5000,
+            revision: current.revision + 1,
+          };
+        }
+        return current;
+      });
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [soloArcade, arcadeState?.gameType]);
 
   useEffect(() => {
     if (!networkEnabled) return;
@@ -523,8 +722,173 @@ function App() {
     characterId: profile.characterId, cosmetics: profile.cosmetics,
   });
 
-  const enterArcade = (gameType: ArcadeGameType) => {
+  const startArcadeSolo = (settings: Record<string, string | number | boolean>) => {
+    const difficulty = (["EASY", "NORMAL", "HARD"].includes(String(settings.difficulty)) ? settings.difficulty : "NORMAL") as "EASY" | "NORMAL" | "HARD";
+    const aiCount = Math.max(1, Math.min(11, Number(settings.aiCount) || 1));
+    const humanId = "solo-human";
+    const syntheticRoom: ArcadeRoom = {
+      roomCode: "SOLO",
+      roomName: selectedArcadeGame === "reaction" ? "Pixel Reaction Solo" : selectedArcadeGame === "tank" ? "Pixel Tank Solo" : "Pixel Imposter Solo",
+      gameType: selectedArcadeGame,
+      hostPlayerId: humanId,
+      maxPlayers: aiCount + 1,
+      settings,
+      hasPassword: false,
+      status: "playing",
+      players: [
+        { seat: 0, playerId: humanId, name: profile.displayName || "PLAYER", isHost: true, ready: true, connected: true, eliminated: false, isAI: false },
+        ...Array.from({ length: aiCount }, (_, index) => ({
+          seat: index + 1,
+          playerId: `solo-ai-${index}`,
+          name: AI_NAMES[index],
+          isHost: false,
+          ready: true,
+          connected: true,
+          eliminated: false,
+          isAI: true,
+        })),
+      ],
+    };
+
+    if (selectedArcadeGame === "reaction") {
+      const playerCount = aiCount + 1;
+      const dimensions = playerCount <= 2 ? [6, 8] : playerCount <= 4 ? [8, 10] : playerCount <= 6 ? [10, 12] : playerCount <= 8 ? [12, 14] : playerCount <= 10 ? [14, 16] : [16, 18];
+      const rows = settings.boardSize === "small" ? 6 : settings.boardSize === "medium" ? 10 : settings.boardSize === "large" ? 16 : dimensions[0];
+      const columns = settings.boardSize === "small" ? 8 : settings.boardSize === "medium" ? 12 : settings.boardSize === "large" ? 18 : dimensions[1];
+      const colors = ["#f45b69", "#42c8e8", "#ffd166", "#9b7dea", "#55d69e", "#ff914d", "#f06bc2", "#8bd450", "#6d8cff", "#d6a86a", "#e7edf5", "#d977ef"];
+      const participants = syntheticRoom.players.map((entry, index) => ({
+        playerId: entry.playerId,
+        name: entry.name,
+        connected: true,
+        color: colors[index],
+        symbol: ["▲", "●", "■", "◆", "✚", "★", "✿", "⬟", "⬢", "☾", "✦", "⬡"][index],
+        eliminated: false,
+        hasPlaced: false,
+        isAI: entry.isAI,
+      }));
+      const turnOrder = [humanId, ...participants.filter((player) => player.isAI).map((player) => player.playerId)];
+      setArcadeRoom(syntheticRoom);
+      setArcadePlayerId(humanId);
+      setArcadeState({
+        status: "playing",
+        gameType: "reaction",
+        rows,
+        columns,
+        cells: Array.from({ length: rows * columns }, () => ({ ownerId: null, orbs: 0 })),
+        players: participants,
+        turnPlayerId: turnOrder[0],
+        turnDeadline: Date.now() + Number(settings.turnSeconds || 60) * 1000,
+        turnSeconds: Number(settings.turnSeconds || 60),
+        turnOrder,
+        firstPlacementComplete: false,
+        winnerPlayerId: null,
+        selfPlayerId: humanId,
+        revision: 1,
+        solo: true,
+        difficulty,
+      });
+    } else if (selectedArcadeGame === "tank") {
+      const total = aiCount + 1;
+      const mapId = String(settings.mapId || "desert");
+      const obstaclesByMap: Record<string, Array<{ x: number; y: number; width: number; height: number }>> = {
+        desert: [{ x: 260, y: 230, width: 90, height: 42 }, { x: 850, y: 420, width: 110, height: 46 }, { x: 520, y: 310, width: 70, height: 120 }],
+        neon: [{ x: 220, y: 170, width: 180, height: 55 }, { x: 800, y: 170, width: 180, height: 55 }, { x: 530, y: 290, width: 140, height: 120 }],
+        forest: [{ x: 190, y: 120, width: 70, height: 150 }, { x: 940, y: 430, width: 70, height: 150 }, { x: 560, y: 320, width: 100, height: 70 }],
+        snow: [{ x: 300, y: 270, width: 90, height: 160 }, { x: 810, y: 270, width: 90, height: 160 }, { x: 540, y: 130, width: 120, height: 70 }],
+        volcanic: [{ x: 180, y: 300, width: 150, height: 55 }, { x: 870, y: 300, width: 150, height: 55 }, { x: 525, y: 170, width: 150, height: 55 }],
+      };
+      const tanks = syntheticRoom.players.map((entry, index) => ({
+        playerId: entry.playerId,
+        name: entry.name,
+        team: "none",
+        x: 70 + (index % 4) * 300,
+        y: 90 + Math.floor(index / 4) * 180,
+        angle: 0,
+        turretAngle: 0,
+        hp: 100,
+        alive: true,
+        kills: 0,
+        deaths: 0,
+        damageDealt: 0,
+        weapon: "cannon",
+      }));
+      setArcadeRoom(syntheticRoom);
+      setArcadePlayerId(humanId);
+      setArcadeState({
+        status: "playing",
+        gameType: "tank",
+        mode: settings.mode === "practice" ? "practice" : "free",
+        mapId,
+        friendlyFire: false,
+        respawn: false,
+        matchSeconds: Number(settings.matchSeconds || 180),
+        endAt: Date.now() + Number(settings.matchSeconds || 180) * 1000,
+        obstacles: obstaclesByMap[mapId],
+        tanks,
+        projectiles: [],
+        effects: [],
+        killFeed: [],
+        teamScore: { red: 0, blue: 0 },
+        winnerTeam: null,
+        winnerPlayerId: null,
+        winnerName: null,
+        revision: 1,
+        selfPlayerId: humanId,
+        solo: true,
+        difficulty,
+      });
+    } else {
+      const total = aiCount + 1;
+      const imposters = settings.imposters === 2 ? 2 : 1;
+      const players = syntheticRoom.players.map((entry, index) => ({
+        playerId: entry.playerId,
+        name: entry.name,
+        connected: true,
+        eliminated: false,
+        hasClue: false,
+        isAI: entry.isAI,
+        isImposter: index < imposters,
+        secretWord: "",
+      }));
+      const normalWord = "APPLE";
+      const imposterWord = "PEAR";
+      for (let index = 0; index < players.length; index += 1) {
+        players[index].secretWord = players[index].isImposter ? imposterWord : normalWord;
+      }
+      setArcadeRoom(syntheticRoom);
+      setArcadePlayerId(humanId);
+      setArcadeState({
+        status: "playing",
+        gameType: "imposter",
+        phase: "reveal",
+        round: 1,
+        maxRounds: 5,
+        category: "Food",
+        players,
+        clues: [],
+        chat: [],
+        clueTurnPlayerId: null,
+        phaseDeadline: Date.now() + 5000,
+        lastVotedOut: null,
+        lastVotedWasImposter: null,
+        winner: null,
+        revision: 1,
+        secretWord: players[0].secretWord,
+        selfPlayerId: humanId,
+        selfIsImposter: players[0].isImposter,
+        voted: false,
+        solo: true,
+        difficulty,
+        roles: players.map((player) => ({ playerId: player.playerId, isImposter: player.isImposter, word: player.secretWord })),
+      });
+    }
+    setSoloArcade(true);
+    setPage("arcadeMatch");
+  };
+
+  const enterArcade = (gameType: ArcadeGameType, mode: "solo" | "online" = "solo") => {
     setSelectedArcadeGame(gameType);
+    setArcadeInitialMode(mode);
     setArcadeError("");
     setArcadeNotice("");
     setPage("arcadeLobby");
@@ -573,6 +937,7 @@ function App() {
   };
 
   const closeArcadeRoom = () => {
+    if (arcadeRoom?.status === "playing" && !window.confirm("Leave the current match and return to PIXEL GAME?")) return;
     const finish = () => {
       socketRef.current?.disconnect();
       setNetworkEnabled(false);
@@ -580,6 +945,7 @@ function App() {
       setArcadeRoom(null);
       setArcadeState(null);
       setArcadePlayerId(null);
+      setSoloArcade(false);
       localStorage.removeItem(ARCADE_ROOM_KEY);
       setPage("hub");
     };
@@ -704,8 +1070,10 @@ function App() {
   };
 
   const exitGame = () => {
+    if (gameMode === "online" && gameResult === undefined &&
+        !window.confirm("Leave the current match and return to PIXEL GAME?")) return;
     if (gameMode === "online") {
-      setPage("lobby");
+      closeRoom();
       return;
     }
     setGameResult(undefined);
@@ -713,6 +1081,8 @@ function App() {
   };
 
   const goHome = () => {
+    if (page === "game" && gameMode === "online" && gameResult === undefined &&
+        !window.confirm("Leave the current match and return to PIXEL GAME?")) return;
     if (arcadeRoom || getSavedArcadeRoom()) closeArcadeRoom();
     else if (networkEnabled) closeRoom();
     else {
@@ -835,7 +1205,8 @@ function App() {
                 <p>Color-based chain reaction strategy game.</p>
                 <div className="game-card-meta"><span>2-12 PLAYERS</span><span>TURN-BASED</span></div>
                 <div className="game-card-actions">
-                  <button className="primary-button" onClick={() => enterArcade("reaction")}>PLAY</button>
+                  <button className="primary-button" onClick={() => enterArcade("reaction", "solo")}>PLAY SOLO VS AI</button>
+                  <button className="secondary-button" onClick={() => enterArcade("reaction", "online")}>PLAY MULTIPLAYER</button>
                   <button className="secondary-button" onClick={() => setGameDetails(gameDetails === "reaction" ? null : "reaction")}>
                     {gameDetails === "reaction" ? "HIDE DETAILS" : "VIEW DETAILS"}
                   </button>
@@ -853,7 +1224,8 @@ function App() {
                   <p>Battle friends in a real-time pixel-art tank arena.</p>
                   <div className="game-card-meta"><span>2-12 PLAYERS</span><span>REAL-TIME</span></div>
                   <div className="game-card-actions">
-                    <button className="primary-button" onClick={() => enterArcade("tank")}>PLAY</button>
+                    <button className="primary-button" onClick={() => enterArcade("tank", "solo")}>PLAY SOLO VS AI</button>
+                    <button className="secondary-button" onClick={() => enterArcade("tank", "online")}>PLAY MULTIPLAYER</button>
                     <button className="secondary-button" onClick={() => setGameDetails(gameDetails === "tank" ? null : "tank")}>
                       {gameDetails === "tank" ? "HIDE DETAILS" : "VIEW DETAILS"}
                     </button>
@@ -871,7 +1243,8 @@ function App() {
                 <p>Find the imposters through secret-word clues.</p>
                 <div className="game-card-meta"><span>4-12 PLAYERS</span><span>SOCIAL DEDUCTION</span></div>
                 <div className="game-card-actions">
-                  <button className="primary-button" onClick={() => enterArcade("imposter")}>PLAY</button>
+                  <button className="primary-button" onClick={() => enterArcade("imposter", "solo")}>PLAY SOLO VS AI</button>
+                  <button className="secondary-button" onClick={() => enterArcade("imposter", "online")}>PLAY MULTIPLAYER</button>
                   <button className="secondary-button" onClick={() => setGameDetails(gameDetails === "imposter" ? null : "imposter")}>
                     {gameDetails === "imposter" ? "HIDE DETAILS" : "VIEW DETAILS"}
                   </button>
@@ -913,6 +1286,7 @@ function App() {
               <button onClick={() => setPage("settings")}>SETTINGS</button>
             </div>
             <div className="offline-note"><span className="status-dot" /> SOLO MODES WORK OFFLINE</div>
+            <button className="back-button" onClick={goHome}>← BACK TO PIXEL GAME</button>
           </div>
         </section>
       )}
@@ -920,6 +1294,7 @@ function App() {
       {page === "arcadeLobby" && (
         <ArcadeLobby
           gameType={selectedArcadeGame}
+          initialMode={arcadeInitialMode}
           connected={connected}
           room={arcadeRoom}
           error={arcadeError || connectionError}
@@ -934,6 +1309,7 @@ function App() {
           onCopyLink={copyArcadeLink}
           onLeave={closeArcadeRoom}
           onBack={() => setPage("hub")}
+          onStartSolo={startArcadeSolo}
         />
       )}
       {page === "arcadeMatch" && arcadeRoom && (
@@ -941,12 +1317,84 @@ function App() {
           room={arcadeRoom}
           state={arcadeState}
           error={arcadeError || connectionError}
-          onReactionMove={(row, column) => sendArcadeAction("arcade:reaction:move", { row, column })}
-          onTankInput={(input) => socketRef.current?.emit("arcade:tank:input", input)}
-          onTankShoot={(aimAngle, weapon) => sendArcadeAction("arcade:tank:shoot", { aimAngle, weapon })}
-          onClue={(text) => sendArcadeAction("arcade:imposter:clue", { text })}
-          onVote={(targetPlayerId) => sendArcadeAction("arcade:imposter:vote", { targetPlayerId })}
-          onChat={(text) => sendArcadeAction("arcade:imposter:chat", { text })}
+          onReactionMove={(row, column) => {
+            if (soloArcade && arcadeState?.gameType === "reaction") {
+              setArcadeState((current) => current?.gameType === "reaction" ? applyLocalReactionMove(current, current.turnPlayerId ?? "", row, column) : current);
+              return;
+            }
+            sendArcadeAction("arcade:reaction:move", { row, column });
+          }}
+          onTankInput={(input) => {
+            if (soloArcade) return;
+            socketRef.current?.emit("arcade:tank:input", input);
+          }}
+          onTankShoot={(aimAngle, weapon) => {
+            if (soloArcade && arcadeState?.gameType === "tank") {
+              setArcadeState((current) => {
+                if (current?.gameType !== "tank") return current;
+                const self = current.tanks.find((tank) => tank.playerId === current.selfPlayerId);
+                if (!self?.alive) return current;
+                const speed = weapon === "rapid" ? 610 : weapon === "heavy" ? 410 : weapon === "explosive" ? 360 : 520;
+                const damage = weapon === "rapid" ? 8 : weapon === "heavy" ? 40 : weapon === "explosive" ? 25 : 20;
+                const projectile = {
+                  id: `solo-${Date.now()}`,
+                  ownerId: self.playerId,
+                  team: "none",
+                  weapon,
+                  x: self.x + Math.cos(aimAngle) * 31,
+                  y: self.y + Math.sin(aimAngle) * 31,
+                  radius: weapon === "heavy" ? 7 : weapon === "explosive" ? 9 : 4,
+                  vx: Math.cos(aimAngle) * (weapon === "rapid" ? 610 : weapon === "heavy" ? 410 : weapon === "explosive" ? 360 : 520),
+                  vy: Math.sin(aimAngle) * (weapon === "rapid" ? 610 : weapon === "heavy" ? 410 : weapon === "explosive" ? 360 : 520),
+                  damage,
+                };
+                return { ...current, projectiles: [...current.projectiles, projectile], revision: current.revision + 1 };
+              });
+              return;
+            }
+            sendArcadeAction("arcade:tank:shoot", { aimAngle, weapon });
+          }}
+          onClue={(text) => {
+            if (soloArcade && arcadeState?.gameType === "imposter") {
+              setArcadeState((current) => {
+                if (current?.gameType !== "imposter") return current;
+                const player = current.players.find((entry) => entry.playerId === current.clueTurnPlayerId);
+                if (!player) return current;
+                const cluePlayers = current.players.map((entry) => entry.playerId === player.playerId ? { ...entry, hasClue: true } : entry);
+                const nextIndex = current.players.findIndex((entry) => entry.playerId === player.playerId) + 1;
+                const next = cluePlayers.slice(nextIndex).find((entry) => !entry.eliminated);
+                return {
+                  ...current,
+                  players: cluePlayers,
+                  clues: [...current.clues, { playerId: player.playerId, name: player.name, text, round: current.round }],
+                  clueTurnPlayerId: next?.playerId ?? null,
+                  phase: next ? "clues" : "discussion",
+                  phaseDeadline: next ? Date.now() + 30000 : Date.now() + 60000,
+                  revision: current.revision + 1,
+                };
+              });
+              return;
+            }
+            sendArcadeAction("arcade:imposter:clue", { text });
+          }}
+          onVote={(targetPlayerId) => {
+            if (soloArcade) {
+              setArcadeState((current) => current?.gameType === "imposter" ? { ...current, voted: true, humanVoteTarget: targetPlayerId } : current);
+              return;
+            }
+            sendArcadeAction("arcade:imposter:vote", { targetPlayerId });
+          }}
+          onChat={(text) => {
+            if (soloArcade && arcadeState?.gameType === "imposter") {
+              setArcadeState((current) => current?.gameType === "imposter" ? {
+                ...current,
+                chat: [...current.chat, { messageId: `human-${Date.now()}`, playerId: current.selfPlayerId, name: profile.displayName || "PLAYER", text, createdAt: Date.now(), round: current.round }],
+                revision: current.revision + 1,
+              } : current);
+              return;
+            }
+            sendArcadeAction("arcade:imposter:chat", { text });
+          }}
           onReport={(targetPlayerId) => sendArcadeAction("arcade:imposter:report", { targetPlayerId, reason: "In-game report" })}
           onLeave={closeArcadeRoom}
           onBackToLobby={() => sendArcadeAction("arcade:restart")}
@@ -1342,6 +1790,7 @@ function App() {
             <div className="toolbar-actions">
               <button className="icon-button" onClick={fullscreen}>⛶ FULLSCREEN</button>
               <button className="small-button" onClick={exitGame}>{gameMode === "online" ? "RETURN TO LOBBY" : "EXIT MATCH"}</button>
+              <button className="small-button" onClick={goHome}>← BACK TO PIXEL GAME</button>
             </div>
           </div>
           <Suspense fallback={<div className="game-loading">LOADING GAME ENGINE…</div>}>

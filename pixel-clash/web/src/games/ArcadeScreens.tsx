@@ -9,6 +9,7 @@ export type ArcadePlayer = {
   ready: boolean;
   connected: boolean;
   eliminated: boolean;
+  isAI?: boolean;
 };
 export type ArcadeRoom = {
   roomCode: string;
@@ -27,14 +28,25 @@ export type ReactionGameState = {
   rows: number;
   columns: number;
   cells: Array<{ ownerId: string | null; orbs: number }>;
-  players: Array<{ playerId: string; name: string; connected: boolean; color: string; symbol: string; eliminated: boolean; hasPlaced: boolean }>;
+  players: Array<{ playerId: string; name: string; connected: boolean; color: string; symbol: string; eliminated: boolean; hasPlaced: boolean; isAI?: boolean }>;
   turnPlayerId: string | null;
   turnDeadline: number;
+  turnSeconds?: number;
+  turnOrder?: string[];
   firstPlacementComplete: boolean;
   winnerPlayerId: string | null;
   selfPlayerId: string;
   revision: number;
+  solo?: boolean;
+  difficulty?: "EASY" | "NORMAL" | "HARD";
+  humanVoteTarget?: string;
 };
+
+function tankPointLocal(x: number, y: number, radius: number, obstacles: Array<{ x: number; y: number; width: number; height: number }>) {
+  return obstacles.some((obstacle) =>
+    x + radius > obstacle.x && x - radius < obstacle.x + obstacle.width &&
+    y + radius > obstacle.y && y - radius < obstacle.y + obstacle.height);
+}
 export type TankGameState = {
   status: string;
   gameType: "tank";
@@ -46,7 +58,7 @@ export type TankGameState = {
   endAt: number;
   obstacles: Array<{ x: number; y: number; width: number; height: number }>;
   tanks: Array<{ playerId: string; name: string; team: string; x: number; y: number; angle: number; turretAngle: number; hp: number; alive: boolean; kills: number; deaths: number; damageDealt: number; weapon: string }>;
-  projectiles: Array<{ id: string; ownerId: string; team: string; weapon: string; x: number; y: number; radius: number }>;
+  projectiles: Array<{ id: string; ownerId: string; team: string; weapon: string; x: number; y: number; radius: number; vx?: number; vy?: number; damage?: number }>;
   effects: Array<{ type: string; x: number; y: number; radius?: number; angle?: number; createdAt: number }>;
   killFeed: Array<{ attackerName: string; victimName: string }>;
   teamScore: { red: number; blue: number };
@@ -55,6 +67,8 @@ export type TankGameState = {
   winnerName: string | null;
   revision: number;
   selfPlayerId: string;
+  solo?: boolean;
+  difficulty?: "EASY" | "NORMAL" | "HARD";
 };
 export type ImposterGameState = {
   status: string;
@@ -63,7 +77,7 @@ export type ImposterGameState = {
   round: number;
   maxRounds: number;
   category: string;
-  players: Array<{ playerId: string; name: string; connected: boolean; eliminated: boolean; hasClue: boolean }>;
+  players: Array<{ playerId: string; name: string; connected: boolean; eliminated: boolean; hasClue: boolean; isAI?: boolean }>;
   clues: Array<{ playerId: string; name: string; text: string; round: number }>;
   chat: Array<{ messageId: string; playerId: string; name: string; text: string; createdAt: number; round: number }>;
   clueTurnPlayerId: string | null;
@@ -81,10 +95,14 @@ export type ImposterGameState = {
   roles?: Array<{ playerId: string; isImposter: boolean; word: string }>;
   normalWord?: string;
   imposterWord?: string;
+  solo?: boolean;
+  difficulty?: "EASY" | "NORMAL" | "HARD";
+  humanVoteTarget?: string;
 };
 
 type ArcadeLobbyProps = {
   gameType: ArcadeGameType;
+  initialMode?: "solo" | "online";
   connected: boolean;
   room: ArcadeRoom | null;
   error: string;
@@ -99,6 +117,7 @@ type ArcadeLobbyProps = {
   onCopyLink: () => void;
   onLeave: () => void;
   onBack: () => void;
+  onStartSolo: (settings: Record<string, string | number | boolean>) => void;
 };
 
 const REACTION_SETTINGS: Record<string, string | number | boolean> = { maxPlayers: 12, boardSize: "auto", turnSeconds: 60 };
@@ -124,7 +143,7 @@ const TANK_SETTINGS: Record<string, string | number | boolean> = {
 };
 
 export function ArcadeLobby({
-  gameType, connected, room, error, notice, playerId, onCreate, onJoin, onReady, onSettings, onStart, onCopyCode, onCopyLink, onLeave, onBack,
+  gameType, initialMode = "solo", connected, room, error, notice, playerId, onCreate, onJoin, onReady, onSettings, onStart, onCopyCode, onCopyLink, onLeave, onBack, onStartSolo,
 }: ArcadeLobbyProps) {
   const isReaction = gameType === "reaction";
   const isTank = gameType === "tank";
@@ -134,6 +153,7 @@ export function ArcadeLobby({
   const [joinCode, setJoinCode] = useState(new URLSearchParams(window.location.search).get("room")?.toUpperCase() ?? "");
   const [joinPassword, setJoinPassword] = useState("");
   const [settings, setSettings] = useState({ ...(isReaction ? REACTION_SETTINGS : isTank ? TANK_SETTINGS : IMPOSTER_SETTINGS) });
+  const [playMode, setPlayMode] = useState<"solo" | "online">(initialMode);
   const mine = room?.players.find((player) => player.playerId === playerId);
   const everyoneReady = Boolean(room && room.players.length >= minimumPlayers && room.players.every((player) => player.ready && player.connected));
   const updateSetting = (key: string, value: string | number | boolean) => {
@@ -286,6 +306,87 @@ export function ArcadeLobby({
         </div>
       ) : (
         <div className="arcade-room-forms">
+          <div className="arcade-mode-select">
+            <button className={playMode === "solo" ? "primary-button" : "secondary-button"} onClick={() => setPlayMode("solo")}>PLAY SOLO VS AI</button>
+            <button className={playMode === "online" ? "primary-button" : "secondary-button"} onClick={() => setPlayMode("online")}>PLAY MULTIPLAYER</button>
+          </div>
+          {playMode === "solo" ? (
+            <div className="arcade-form">
+              <span className="eyebrow">SOLO VS AI CONFIGURATION</span>
+              {isReaction ? (
+                <div className="arena-room-grid">
+                  <label className="field-label">AI OPPONENTS
+                    <select value={settings.aiCount as number ?? 1} onChange={(event) => setSettings({ ...settings, aiCount: Number(event.target.value) })}>
+                      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((count) => <option value={count} key={count}>{count} AI</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">DIFFICULTY
+                    <select value={settings.difficulty as string ?? "NORMAL"} onChange={(event) => setSettings({ ...settings, difficulty: event.target.value })}>
+                      <option value="EASY">EASY</option><option value="NORMAL">NORMAL</option><option value="HARD">HARD</option>
+                    </select>
+                  </label>
+                  <label className="field-label">BOARD SIZE
+                    <select value={settings.boardSize as string ?? "auto"} onChange={(event) => setSettings({ ...settings, boardSize: event.target.value })}>
+                      <option value="auto">AUTO</option><option value="small">SMALL</option><option value="medium">MEDIUM</option><option value="large">LARGE</option>
+                    </select>
+                  </label>
+                  <label className="field-label">TURN TIMER
+                    <select value={settings.turnSeconds as number ?? 60} onChange={(event) => setSettings({ ...settings, turnSeconds: Number(event.target.value) })}>
+                      {[30, 45, 60, 90].map((seconds) => <option value={seconds} key={seconds}>{seconds} SECONDS</option>)}
+                    </select>
+                  </label>
+                </div>
+              ) : isTank ? (
+                <div className="arena-room-grid">
+                  <label className="field-label">AI TANKS
+                    <select value={settings.aiCount as number ?? 3} onChange={(event) => setSettings({ ...settings, aiCount: Number(event.target.value) })}>
+                      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((count) => <option value={count} key={count}>{count} AI</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">DIFFICULTY
+                    <select value={settings.difficulty as string ?? "NORMAL"} onChange={(event) => setSettings({ ...settings, difficulty: event.target.value })}>
+                      <option value="EASY">EASY</option><option value="NORMAL">NORMAL</option><option value="HARD">HARD</option>
+                    </select>
+                  </label>
+                  <label className="field-label">MAP
+                    <select value={settings.mapId as string ?? "desert"} onChange={(event) => setSettings({ ...settings, mapId: event.target.value })}>
+                      {["desert", "neon", "forest", "snow", "volcanic"].map((map) => <option value={map} key={map}>{map.toUpperCase()}</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">MATCH TIME
+                    <select value={settings.matchSeconds as number ?? 180} onChange={(event) => setSettings({ ...settings, matchSeconds: Number(event.target.value) })}>
+                      {[60, 120, 180, 300].map((seconds) => <option value={seconds} key={seconds}>{seconds / 60} MINUTES</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">MODE
+                    <select value={settings.mode as string ?? "free"} onChange={(event) => setSettings({ ...settings, mode: event.target.value })}>
+                      <option value="free">FREE FOR ALL</option><option value="practice">PRACTICE</option>
+                    </select>
+                  </label>
+                </div>
+              ) : (
+                <div className="arena-room-grid">
+                  <label className="field-label">AI PLAYERS
+                    <select value={settings.aiCount as number ?? 3} onChange={(event) => setSettings({ ...settings, aiCount: Number(event.target.value) })}>
+                      {[3, 5, 7, 9, 11].map((count) => <option value={count} key={count}>{count} AI</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">DIFFICULTY
+                    <select value={settings.difficulty as string ?? "NORMAL"} onChange={(event) => setSettings({ ...settings, difficulty: event.target.value })}>
+                      <option value="EASY">EASY</option><option value="NORMAL">NORMAL</option><option value="HARD">HARD</option>
+                    </select>
+                  </label>
+                  <label className="field-label">IMPOSTERS
+                    <select value={settings.imposters as number ?? 1} onChange={(event) => setSettings({ ...settings, imposters: Number(event.target.value) })}>
+                      <option value={1}>1 IMPOSTER</option><option value={2}>2 IMPOSTERS</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+              <button className="primary-button" onClick={() => onStartSolo(settings)}>START SOLO VS AI</button>
+            </div>
+          ) : (
+          <>
           <form className="arcade-form" onSubmit={create}>
             <span className="eyebrow">CREATE A ROOM</span>
             <label className="field-label">ROOM NAME<input value={roomName} maxLength={32} onChange={(event) => setRoomName(event.target.value)} /></label>
@@ -383,6 +484,8 @@ export function ArcadeLobby({
             <label className="field-label">PASSWORD · IF REQUIRED<input type="password" maxLength={64} value={joinPassword} onChange={(event) => setJoinPassword(event.target.value)} /></label>
             <button className="secondary-button" type="submit" disabled={!connected}>JOIN ROOM</button>
           </form>
+          </>
+          )}
         </div>
       )}
       <button className="back-button" onClick={room ? onLeave : onBack}>{room ? "← LEAVE ROOM" : "← GAME LIBRARY"}</button>
@@ -424,6 +527,44 @@ function ReactionMatch({ room, state, error, onMove, onLeave }: {
     const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
   }, []);
+  useEffect(() => {
+    if (!state.solo || state.status !== "playing") return;
+    const current = state.players.find((player) => player.playerId === state.turnPlayerId);
+    if (!current?.isAI) return;
+    const timer = window.setTimeout(() => {
+      const legal: Array<{ row: number; column: number; score: number }> = [];
+      for (let row = 0; row < state.rows; row += 1) {
+        for (let column = 0; column < state.columns; column += 1) {
+          const index = row * state.columns + column;
+          const cell = state.cells[index];
+          if (cell.ownerId && cell.ownerId !== current.playerId) continue;
+          let neighbors = 0;
+          if (row > 0) neighbors += 1;
+          if (row < state.rows - 1) neighbors += 1;
+          if (column > 0) neighbors += 1;
+          if (column < state.columns - 1) neighbors += 1;
+          const after = cell.orbs + 1;
+          const enemyNeighbors = [
+            row > 0 ? state.cells[(row - 1) * state.columns + column] : null,
+            row < state.rows - 1 ? state.cells[(row + 1) * state.columns + column] : null,
+            column > 0 ? state.cells[row * state.columns + column - 1] : null,
+            column < state.columns - 1 ? state.cells[row * state.columns + column + 1] : null,
+          ].filter((neighbor) => neighbor && neighbor.ownerId && neighbor.ownerId !== current.playerId).length;
+          const score = after >= neighbors ? neighbors * 25 + enemyNeighbors * 10 : enemyNeighbors * 4 + neighbors;
+          legal.push({ row, column, score });
+        }
+      }
+      if (!legal.length) return;
+      const difficulty = state.difficulty ?? "NORMAL";
+      const choice = difficulty === "EASY"
+        ? legal[Math.floor(Math.random() * legal.length)]
+        : difficulty === "HARD"
+          ? [...legal].sort((a, b) => b.score - a.score)[0]
+          : [...legal].sort((a, b) => b.score - a.score)[Math.floor(Math.random() * Math.min(3, legal.length))];
+      onMove(choice.row, choice.column);
+    }, state.difficulty === "EASY" ? 900 : state.difficulty === "HARD" ? 420 : 650);
+    return () => window.clearTimeout(timer);
+  }, [state, onMove]);
   const isMyTurn = state.turnPlayerId === state.selfPlayerId && state.status === "playing";
   const remaining = Math.max(0, Math.ceil((state.turnDeadline - now) / 1000));
   const currentPlayer = state.players.find((player) => player.playerId === state.turnPlayerId);
@@ -472,7 +613,7 @@ function ReactionMatch({ room, state, error, onMove, onLeave }: {
   );
 }
 
-function TankMatch({ room, state, error, onInput, onShoot, onLeave }: {
+function TankMatch({ room, state: incomingState, error, onInput, onShoot, onLeave }: {
   room: ArcadeRoom;
   state: TankGameState;
   error: string;
@@ -480,6 +621,8 @@ function TankMatch({ room, state, error, onInput, onShoot, onLeave }: {
   onShoot: (aimAngle: number, weapon: string) => void;
   onLeave: () => void;
 }) {
+  const [state, setState] = useState(incomingState);
+  useEffect(() => setState(incomingState), [incomingState]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const keysRef = useRef(new Set<string>());
   const aimRef = useRef(0);
@@ -506,7 +649,7 @@ function TankMatch({ room, state, error, onInput, onShoot, onLeave }: {
     const timer = window.setInterval(() => {
       const keys = keysRef.current;
       seqRef.current += 1;
-      onInput({
+      const input = {
         forward: (keys.has("w") || keys.has("arrowup") ? 1 : 0) - (keys.has("s") || keys.has("arrowdown") ? 1 : 0),
         turn: (keys.has("d") || keys.has("arrowright") ? 1 : 0) - (keys.has("a") || keys.has("arrowleft") ? 1 : 0),
         aimAngle: aimRef.current,
@@ -514,10 +657,122 @@ function TankMatch({ room, state, error, onInput, onShoot, onLeave }: {
         secondary: keys.has(" "),
         boost: keys.has("shift"),
         seq: seqRef.current,
-      });
+      };
+      onInput(input);
+      if (state.solo) {
+        setState((current) => {
+          if (current.status !== "playing") return current;
+          const tanks = current.tanks.map((tank) => ({ ...tank }));
+          const self = tanks.find((tank) => tank.playerId === current.selfPlayerId);
+          if (!self?.alive) return current;
+          self.angle += Number(input.turn) * 0.105;
+          self.turretAngle = Number(input.aimAngle);
+          const speed = input.boost ? 13 : 8;
+          const distance = Number(input.forward) * speed;
+          const nextX = Math.max(24, Math.min(1176, self.x + Math.cos(self.angle) * distance));
+          const nextY = Math.max(24, Math.min(676, self.y + Math.sin(self.angle) * distance));
+          const blocked = current.obstacles.some((obstacle) =>
+            nextX + 22 > obstacle.x && nextX - 22 < obstacle.x + obstacle.width &&
+            nextY + 22 > obstacle.y && nextY - 22 < obstacle.y + obstacle.height);
+          if (!blocked) {
+            self.x = nextX;
+            self.y = nextY;
+          }
+          return { ...current, tanks, revision: current.revision + 1 };
+        });
+      }
     }, 50);
     return () => window.clearInterval(timer);
   }, [onInput]);
+  useEffect(() => {
+    if (!state.solo) return;
+    let shootClock = 0;
+    const timer = window.setInterval(() => {
+      shootClock += 100;
+      setState((current) => {
+        if (current.status !== "playing") return current;
+        const now = Date.now();
+        if (now >= current.endAt) {
+          const ranked = [...current.tanks].sort((a, b) => b.kills - a.kills);
+          return { ...current, status: "finished", winnerPlayerId: ranked[0]?.playerId ?? null, winnerName: ranked[0]?.name ?? null, revision: current.revision + 1 };
+        }
+        const tanks = current.tanks.map((tank) => ({ ...tank }));
+        const projectiles = current.projectiles.map((projectile) => ({ ...projectile }));
+        for (const projectile of projectiles) {
+          if (projectile.vx !== undefined) projectile.x += projectile.vx * 0.1;
+          if (projectile.vy !== undefined) projectile.y += projectile.vy * 0.1;
+        }
+        for (const tank of tanks) {
+          if (!tank.alive || !tank.name.startsWith("BOT_")) continue;
+          const target = tanks.find((candidate) => candidate.alive && candidate.playerId !== tank.playerId && !candidate.name.startsWith("BOT_"))
+            ?? tanks.find((candidate) => candidate.alive && candidate.playerId !== tank.playerId);
+          if (!target) continue;
+          const dx = target.x - tank.x;
+          const dy = target.y - tank.y;
+          const distance = Math.hypot(dx, dy);
+          const aim = Math.atan2(dy, dx);
+          const accuracy = current.difficulty === "HARD" ? 0.08 : current.difficulty === "NORMAL" ? 0.18 : 0.32;
+          tank.turretAngle = aim + (Math.random() - 0.5) * accuracy;
+          tank.angle = distance > 260 ? aim : aim + Math.PI;
+          const moveDistance = current.difficulty === "EASY" ? 3 : current.difficulty === "HARD" ? 7 : 5;
+          const direction = distance > 260 ? 1 : distance < 150 ? -1 : 0;
+          const nextX = Math.max(24, Math.min(1176, tank.x + Math.cos(tank.angle) * moveDistance * direction));
+          const nextY = Math.max(24, Math.min(676, tank.y + Math.sin(tank.angle) * moveDistance * direction));
+          const blocked = current.obstacles.some((obstacle) =>
+            nextX + 22 > obstacle.x && nextX - 22 < obstacle.x + obstacle.width &&
+            nextY + 22 > obstacle.y && nextY - 22 < obstacle.y + obstacle.height);
+          if (!blocked) {
+            tank.x = nextX;
+            tank.y = nextY;
+          }
+          const shotDelay = current.difficulty === "EASY" ? 1400 : current.difficulty === "NORMAL" ? 900 : 650;
+          if (shootClock >= shotDelay && distance < 650) {
+            const speed = current.difficulty === "HARD" ? 540 : 470;
+            projectiles.push({
+              id: `ai-${tank.playerId}-${now}-${Math.random()}`,
+              ownerId: tank.playerId,
+              team: "none",
+              weapon: "cannon",
+              x: tank.x + Math.cos(tank.turretAngle) * 31,
+              y: tank.y + Math.sin(tank.turretAngle) * 31,
+              radius: 4,
+              vx: Math.cos(tank.turretAngle) * speed,
+              vy: Math.sin(tank.turretAngle) * speed,
+              damage: 20,
+            });
+          }
+        }
+        if (shootClock >= 1400) shootClock = 0;
+        const survivingProjectiles = projectiles.filter((projectile) => projectile.x > 0 && projectile.x < 1200 && projectile.y > 0 && projectile.y < 700);
+        for (const projectile of [...survivingProjectiles]) {
+          if (tankPointLocal(projectile.x, projectile.y, projectile.radius, current.obstacles)) {
+            survivingProjectiles.splice(survivingProjectiles.indexOf(projectile), 1);
+          }
+          for (const target of tanks) {
+            if (!target.alive || target.playerId === projectile.ownerId) continue;
+            if (Math.hypot(target.x - projectile.x, target.y - projectile.y) <= 29) {
+              target.hp = Math.max(0, target.hp - (projectile.damage ?? 20));
+              if (target.hp === 0) {
+                target.alive = false;
+                target.deaths += 1;
+                const attacker = tanks.find((tank) => tank.playerId === projectile.ownerId);
+                if (attacker) attacker.kills += 1;
+              }
+              survivingProjectiles.splice(survivingProjectiles.indexOf(projectile), 1);
+              break;
+            }
+          }
+        }
+        const aliveCount = tanks.filter((tank) => tank.alive).length;
+        if (current.mode === "free" && aliveCount <= 1) {
+          const winner = tanks.find((tank) => tank.alive);
+          return { ...current, tanks, projectiles: survivingProjectiles, status: "finished", winnerPlayerId: winner?.playerId ?? null, winnerName: winner?.name ?? null, revision: current.revision + 1 };
+        }
+        return { ...current, tanks, projectiles: survivingProjectiles, revision: current.revision + 1 };
+      });
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [state.solo]);
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
