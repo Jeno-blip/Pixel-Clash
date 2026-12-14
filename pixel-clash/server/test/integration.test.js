@@ -79,6 +79,22 @@ function waitForMatch(socket, predicate) {
   });
 }
 
+function waitForArcadeState(socket, predicate) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      socket.off("arcade:state", listener);
+      reject(new Error("Timed out waiting for synchronized arcade state"));
+    }, 8_000);
+    const listener = (state) => {
+      if (!predicate(state)) return;
+      clearTimeout(timer);
+      socket.off("arcade:state", listener);
+      resolve(state);
+    };
+    socket.on("arcade:state", listener);
+  });
+}
+
 test("two independent Socket.IO clients create a room and receive the same attack state", { timeout: 25_000 }, async (t) => {
   const port = await unusedPort();
   const url = `http://127.0.0.1:${port}`;
@@ -86,6 +102,95 @@ test("two independent Socket.IO clients create a room and receive the same attac
     cwd: process.cwd(),
     env: { ...process.env, PORT: String(port), ALLOWED_ORIGINS: "http://localhost:5173" },
     stdio: "ignore",
+  });
+
+  test("arcade Socket.IO rooms synchronize Reaction moves and keep Imposter words private", { timeout: 30_000 }, async (t) => {
+    const port = await unusedPort();
+    const url = `http://127.0.0.1:${port}`;
+    const server = spawn(process.execPath, [fileURLToPath(new URL("../src/index.js", import.meta.url))], {
+      cwd: process.cwd(),
+      env: { ...process.env, PORT: String(port), ALLOWED_ORIGINS: "http://localhost:5173" },
+      stdio: "ignore",
+    });
+    const sockets = [];
+    t.after(async () => {
+      sockets.forEach((socket) => socket.disconnect());
+      if (server.exitCode === null) {
+        const exited = new Promise((resolve) => server.once("exit", resolve));
+        server.kill();
+        await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+      }
+    });
+
+    await waitForHealth(url, server);
+    const reactionPlayers = await Promise.all([
+      connect(url, "arcade-reaction-player-001"),
+      connect(url, "arcade-reaction-player-002"),
+    ]);
+    sockets.push(...reactionPlayers);
+    const reactionRoom = await request(reactionPlayers[0], "arcade:create", {
+      gameType: "reaction",
+      token: "arcade-reaction-player-001",
+      name: "Reaction One",
+      settings: { maxPlayers: 2, turnSeconds: 60 },
+    });
+    assert.equal(reactionRoom.ok, true);
+    assert.equal((await request(reactionPlayers[1], "arcade:join", {
+      gameType: "reaction",
+      token: "arcade-reaction-player-002",
+      name: "Reaction Two",
+      roomCode: reactionRoom.roomCode,
+    })).ok, true);
+    assert.equal((await request(reactionPlayers[0], "arcade:ready", { ready: true })).ok, true);
+    assert.equal((await request(reactionPlayers[1], "arcade:ready", { ready: true })).ok, true);
+    const reactionStates = reactionPlayers.map((socket) => waitForArcadeState(socket, (state) => state.gameType === "reaction"));
+    assert.equal((await request(reactionPlayers[0], "arcade:start", {})).ok, true);
+    const [reactionOne, reactionTwo] = await Promise.all(reactionStates);
+    assert.equal(reactionOne.rows, 6);
+    assert.equal(reactionOne.columns, 8);
+    assert.equal(new Set(reactionOne.players.map((player) => player.color)).size, 2);
+    assert.equal(reactionOne.turnPlayerId, reactionTwo.turnPlayerId);
+    const activeSocket = reactionPlayers.find((socket) => {
+      const state = socket === reactionPlayers[0] ? reactionOne : reactionTwo;
+      return state.selfPlayerId === reactionOne.turnPlayerId;
+    });
+    const nextStates = reactionPlayers.map((socket) => waitForArcadeState(socket, (state) => state.gameType === "reaction" && state.revision > 1));
+    assert.equal((await request(activeSocket, "arcade:reaction:move", { row: 0, column: 0 })).ok, true);
+    const [movedOne, movedTwo] = await Promise.all(nextStates);
+    assert.equal(movedOne.revision, movedTwo.revision);
+    assert.equal(movedOne.cells[0].ownerId, reactionOne.turnPlayerId);
+
+    const imposters = await Promise.all(Array.from({ length: 4 }, (_, index) =>
+      connect(url, `arcade-imposter-player-00${index}`)));
+    sockets.push(...imposters);
+    const imposterRoom = await request(imposters[0], "arcade:create", {
+      gameType: "imposter",
+      token: "arcade-imposter-player-000",
+      name: "Imposter 0",
+      settings: { maxPlayers: 4, imposters: 1, rounds: 3 },
+    });
+    assert.equal(imposterRoom.ok, true);
+    for (let index = 1; index < imposters.length; index += 1) {
+      assert.equal((await request(imposters[index], "arcade:join", {
+        gameType: "imposter",
+        token: `arcade-imposter-player-00${index}`,
+        name: `Imposter ${index}`,
+        roomCode: imposterRoom.roomCode,
+      })).ok, true);
+    }
+    for (const socket of imposters) assert.equal((await request(socket, "arcade:ready", { ready: true })).ok, true);
+    const imposterStates = imposters.map((socket) => waitForArcadeState(socket, (state) => state.gameType === "imposter"));
+    assert.equal((await request(imposters[0], "arcade:start", {})).ok, true);
+    const privateStates = await Promise.all(imposterStates);
+    assert.equal(new Set(privateStates.map((state) => state.secretWord)).size, 2);
+    assert.equal(Math.max(...[...new Set(privateStates.map((state) => state.secretWord))]
+      .map((word) => privateStates.filter((state) => state.secretWord === word).length)), 3);
+    for (const state of privateStates) {
+      assert.equal("roles" in state, false);
+      assert.equal("normalWord" in state, false);
+      assert.equal("imposterWord" in state, false);
+      assert.equal(state.players.some((player) => "secretWord" in player || "isImposter" in player), false);
+    }
   });
   const sockets = [];
   t.after(async () => {

@@ -1,11 +1,19 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { io, type Socket } from "socket.io-client";
 import { CHARACTERS, PRESET_COSMETICS } from "../../shared/combat.js";
 import { audioManager, DEFAULT_AUDIO_SETTINGS, type AudioSettings } from "./audio/AudioManager.js";
+import {
+  ArcadeLobby,
+  ArcadeMatch,
+  type ArcadeGameType,
+  type ArcadeRoom,
+  type ImposterGameState,
+  type ReactionGameState,
+} from "./games/ArcadeScreens.js";
 
 const GameCanvas = lazy(() => import("./game/GameCanvas"));
 
-type View = "menu" | "lobby" | "characterSelect" | "customize" | "controls" | "settings" | "game";
+type View = "hub" | "clash" | "lobby" | "arcadeLobby" | "arcadeMatch" | "characterSelect" | "customize" | "controls" | "settings" | "game";
 type GameMode = "solo" | "adventure" | "training" | "online";
 type Cosmetics = {
   primary: string;
@@ -71,9 +79,31 @@ type MatchState = { status: string; winner: number | null; fighters: any[]; time
 
 const PROFILE_KEY = "pixel-clash-browser-profile-v1";
 const ROOM_KEY = "pixel-clash-active-room-v1";
+const ARCADE_ROOM_KEY = "pixel-game-active-arcade-room-v1";
 const MAX_SAVED_CHARACTERS = 8;
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL?.trim()
   || (import.meta.env.DEV ? "http://localhost:3001" : "https://pixel-clash-vvr5.onrender.com");
+
+function getSavedArcadeRoom(): { gameType: ArcadeGameType; roomCode: string } | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(ARCADE_ROOM_KEY) ?? "null");
+    if ((saved?.gameType === "reaction" || saved?.gameType === "imposter") &&
+        typeof saved.roomCode === "string" && /^(PR|PI)-\d{5}$/.test(saved.roomCode)) return saved;
+  } catch {
+    localStorage.removeItem(ARCADE_ROOM_KEY);
+  }
+  return null;
+}
+
+function getInvitedArcadeGame(): ArcadeGameType | null {
+  const code = new URLSearchParams(window.location.search).get("room")?.toUpperCase();
+  return code?.startsWith("PR-") ? "reaction" : code?.startsWith("PI-") ? "imposter" : null;
+}
+
+function initialView(): View {
+  if (localStorage.getItem(ROOM_KEY)) return "lobby";
+  return getSavedArcadeRoom() || getInvitedArcadeGame() ? "arcadeLobby" : "hub";
+}
 
 function getPresetCosmetics(characterId: string): Cosmetics {
   const preset = PRESET_COSMETICS[characterId as keyof typeof PRESET_COSMETICS] ?? PRESET_COSMETICS.blaze;
@@ -192,12 +222,12 @@ function App() {
   const [profile, setProfile] = useState<Profile>(loadProfile);
   const [nicknameDraft, setNicknameDraft] = useState(profile.displayName);
   const [nicknameError, setNicknameError] = useState("");
-  const [page, setPage] = useState<View>(() => localStorage.getItem(ROOM_KEY) ? "lobby" : "menu");
+  const [page, setPage] = useState<View>(initialView);
   const [gameMode, setGameMode] = useState<GameMode>("solo");
   const [stage, setStage] = useState(0);
   const [socket, setSocket] = useState<Socket | null>(null);
   const socketRef = useRef<Socket | null>(null);
-  const [networkEnabled, setNetworkEnabled] = useState(() => Boolean(localStorage.getItem(ROOM_KEY)));
+  const [networkEnabled, setNetworkEnabled] = useState(() => Boolean(localStorage.getItem(ROOM_KEY) || getSavedArcadeRoom() || getInvitedArcadeGame()));
   const [connected, setConnected] = useState(false);
   const [room, setRoom] = useState<Room | null>(null);
   const [seat, setSeat] = useState<number | null>(null);
@@ -213,12 +243,19 @@ function App() {
   const [connectionError, setConnectionError] = useState("");
   const [gameKey, setGameKey] = useState(0);
   const [gameResult, setGameResult] = useState<number | null | undefined>(undefined);
-  const [returnAfterCustomize, setReturnAfterCustomize] = useState<View>("menu");
+  const [returnAfterCustomize, setReturnAfterCustomize] = useState<View>("clash");
   const [selectedCharacterId, setSelectedCharacterId] = useState(profile.characterId);
   const [creatorName, setCreatorName] = useState("My Fighter");
   const [selectedSavedId, setSelectedSavedId] = useState("");
   const [creatorMessage, setCreatorMessage] = useState("");
   const [audioEnabled, setAudioEnabled] = useState(false);
+  const [gameDetails, setGameDetails] = useState<"reaction" | "imposter" | null>(null);
+  const [selectedArcadeGame, setSelectedArcadeGame] = useState<ArcadeGameType>(() => getSavedArcadeRoom()?.gameType ?? getInvitedArcadeGame() ?? "reaction");
+  const [arcadeRoom, setArcadeRoom] = useState<ArcadeRoom | null>(null);
+  const [arcadePlayerId, setArcadePlayerId] = useState<string | null>(null);
+  const [arcadeState, setArcadeState] = useState<ReactionGameState | ImposterGameState | null>(null);
+  const [arcadeError, setArcadeError] = useState("");
+  const [arcadeNotice, setArcadeNotice] = useState("");
 
   useEffect(() => {
     audioManager.setSettings(profile.audioSettings);
@@ -247,14 +284,18 @@ function App() {
   useEffect(() => {
     if (page === "lobby") {
       audioManager.setMusic("lobby");
+    } else if (page === "arcadeLobby") {
+      audioManager.setMusic("lobby");
     } else if (page === "game") {
       if (gameResult === undefined) audioManager.setMusic("battle");
       else if (gameResult === null) audioManager.setMusic(null);
       else audioManager.setMusic(gameResult === (gameMode === "online" ? seat : 0) ? "victory" : "defeat");
+    } else if (page === "arcadeMatch") {
+      audioManager.setMusic(arcadeState?.status === "finished" ? "victory" : "battle");
     } else {
       audioManager.setMusic(null);
     }
-  }, [page, gameMode, gameResult, seat]);
+  }, [page, gameMode, gameResult, seat, arcadeState?.status]);
 
   useEffect(() => {
     localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
@@ -277,8 +318,10 @@ function App() {
     socketRef.current = newSocket;
     setSocket(newSocket);
     let sawRoomAfterConnect = false;
+    let sawArcadeRoomAfterConnect = false;
     let previousRoom: Room | null = null;
     let resumeTimer: number | undefined;
+    let arcadeResumeTimer: number | undefined;
     newSocket.on("connect", () => {
       setConnected(true);
       setConnectionError("");
@@ -293,6 +336,20 @@ function App() {
             setMatchState(null);
             setConnectionError("Your previous room is no longer available. Create or join another room.");
             setPage("lobby");
+          }
+        }, 1_800);
+      }
+      if (getSavedArcadeRoom()) {
+        sawArcadeRoomAfterConnect = false;
+        window.clearTimeout(arcadeResumeTimer);
+        arcadeResumeTimer = window.setTimeout(() => {
+          if (!sawArcadeRoomAfterConnect && newSocket.connected) {
+            localStorage.removeItem(ARCADE_ROOM_KEY);
+            setArcadeRoom(null);
+            setArcadeState(null);
+            setArcadePlayerId(null);
+            setArcadeError("Your previous game room is no longer available. Create or join another room.");
+            setPage("hub");
           }
         }, 1_800);
       }
@@ -330,6 +387,35 @@ function App() {
         setPage("lobby");
       }
     });
+    newSocket.on("arcade:room", (nextRoom: ArcadeRoom) => {
+      sawArcadeRoomAfterConnect = true;
+      window.clearTimeout(arcadeResumeTimer);
+      setArcadeRoom(nextRoom);
+      setSelectedArcadeGame(nextRoom.gameType);
+      localStorage.setItem(ARCADE_ROOM_KEY, JSON.stringify({ gameType: nextRoom.gameType, roomCode: nextRoom.roomCode }));
+      if (nextRoom.status === "lobby") setPage("arcadeLobby");
+      else setPage("arcadeMatch");
+    });
+    newSocket.on("arcade:state", (state: ReactionGameState | ImposterGameState) => {
+      setArcadeState(state);
+      setPage("arcadeMatch");
+    });
+    newSocket.on("arcade:resumed", (data: { roomCode: string; gameType: ArcadeGameType; playerId: string }) => {
+      sawArcadeRoomAfterConnect = true;
+      window.clearTimeout(arcadeResumeTimer);
+      setArcadePlayerId(data.playerId);
+      setSelectedArcadeGame(data.gameType);
+      localStorage.setItem(ARCADE_ROOM_KEY, JSON.stringify({ gameType: data.gameType, roomCode: data.roomCode }));
+      setArcadeNotice("Reconnected to your game room.");
+    });
+    newSocket.on("arcade:ended", (data: { message: string }) => {
+      localStorage.removeItem(ARCADE_ROOM_KEY);
+      setArcadeRoom(null);
+      setArcadeState(null);
+      setArcadePlayerId(null);
+      setArcadeNotice(data.message);
+      setPage("hub");
+    });
     newSocket.on("room:resumed", (data: { roomCode: string; seat: number }) => {
       sawRoomAfterConnect = true;
       window.clearTimeout(resumeTimer);
@@ -350,6 +436,7 @@ function App() {
     });
     return () => {
       window.clearTimeout(resumeTimer);
+      window.clearTimeout(arcadeResumeTimer);
       newSocket.removeAllListeners();
       newSocket.disconnect();
       if (socketRef.current === newSocket) socketRef.current = null;
@@ -435,6 +522,70 @@ function App() {
     characterId: profile.characterId, cosmetics: profile.cosmetics,
   });
 
+  const enterArcade = (gameType: ArcadeGameType) => {
+    setSelectedArcadeGame(gameType);
+    setArcadeError("");
+    setArcadeNotice("");
+    setPage("arcadeLobby");
+    setNetworkEnabled(true);
+  };
+
+  const sendArcadeAction = (event: string, payload: object = {}) => {
+    const currentSocket = socketRef.current;
+    if (!currentSocket?.connected) {
+      setArcadeError("Waiting for the multiplayer server connection.");
+      return;
+    }
+    currentSocket.emit(event, payload, (result: { ok: boolean; error?: string; roomCode?: string; playerId?: string; gameType?: ArcadeGameType }) => {
+      if (!result?.ok) {
+        setArcadeError(result?.error ?? "The multiplayer request failed.");
+        audioManager.playUi("error");
+        return;
+      }
+      setArcadeError("");
+      if (event === "arcade:create" || event === "arcade:start") audioManager.playUi("confirm");
+      if (result.roomCode && result.gameType) {
+        setSelectedArcadeGame(result.gameType);
+        setArcadePlayerId(result.playerId ?? null);
+        localStorage.setItem(ARCADE_ROOM_KEY, JSON.stringify({ gameType: result.gameType, roomCode: result.roomCode }));
+      }
+    });
+  };
+
+  const createArcadeRoom = (options: { roomName: string; password: string; settings: Record<string, string | number | boolean> }) => {
+    sendArcadeAction("arcade:create", {
+      gameType: selectedArcadeGame,
+      token: profile.playerToken,
+      name: profile.displayName,
+      ...options,
+    });
+  };
+
+  const joinArcadeRoom = (roomCode: string, password: string) => {
+    sendArcadeAction("arcade:join", {
+      gameType: selectedArcadeGame,
+      token: profile.playerToken,
+      name: profile.displayName,
+      roomCode,
+      password,
+    });
+  };
+
+  const closeArcadeRoom = () => {
+    const finish = () => {
+      socketRef.current?.disconnect();
+      setNetworkEnabled(false);
+      setSocket(null);
+      setArcadeRoom(null);
+      setArcadeState(null);
+      setArcadePlayerId(null);
+      localStorage.removeItem(ARCADE_ROOM_KEY);
+      setPage("hub");
+    };
+    if (socketRef.current?.connected && arcadeRoom) socketRef.current.emit("arcade:leave", finish);
+    else finish();
+  };
+
   const changeRoomSettings = (settings: object) => sendRoomAction("room:settings", settings);
 
   const changeOnlineCharacter = (characterId: string) => {
@@ -462,7 +613,7 @@ function App() {
     const character = CHARACTERS.find((fighter) => fighter.id === selectedCharacterId);
     if (!character) return;
     patchProfile({ characterId: character.id, cosmetics: getPresetCosmetics(character.id) });
-    setPage("menu");
+    setPage("clash");
   };
 
   const saveCustomCharacter = () => {
@@ -544,7 +695,7 @@ function App() {
       setRoom(null);
       setSeat(null);
       setMatchState(null);
-      setPage("menu");
+      setPage("hub");
       localStorage.removeItem(ROOM_KEY);
     };
     if (socketRef.current?.connected) socketRef.current.emit("room:leave", finish);
@@ -557,13 +708,14 @@ function App() {
       return;
     }
     setGameResult(undefined);
-    setPage("menu");
+    setPage("hub");
   };
 
   const goHome = () => {
-    if (networkEnabled) closeRoom();
+    if (arcadeRoom || getSavedArcadeRoom()) closeArcadeRoom();
+    else if (networkEnabled) closeRoom();
     else {
-      setPage("menu");
+      setPage("hub");
       setGameResult(undefined);
     }
   };
@@ -596,6 +748,28 @@ function App() {
     }
   };
 
+  const copyArcadeCode = async () => {
+    if (!arcadeRoom) return;
+    try {
+      await navigator.clipboard.writeText(arcadeRoom.roomCode);
+      setArcadeNotice("Room code copied.");
+    } catch {
+      setArcadeNotice(`Room code: ${arcadeRoom.roomCode}`);
+    }
+  };
+
+  const copyArcadeLink = async () => {
+    if (!arcadeRoom) return;
+    const link = new URL(window.location.href);
+    link.searchParams.set("room", arcadeRoom.roomCode);
+    try {
+      await navigator.clipboard.writeText(link.toString());
+      setArcadeNotice("Invite link copied.");
+    } catch {
+      setArcadeNotice(`Copy this invite link: ${link.toString()}`);
+    }
+  };
+
   const fullscreen = () => {
     if (!document.fullscreenElement) void document.documentElement.requestFullscreen?.();
     else void document.exitFullscreen?.();
@@ -604,10 +778,10 @@ function App() {
   return (
     <main className="app-shell">
       <header className="topbar">
-        <button className="brand" onClick={goHome} aria-label="Pixel Clash home">
+        <button className="brand" onClick={goHome} aria-label="Pixel Game home">
           <span className="brand-mark">PX</span>
           <span className="brand-copy">
-            <span>PIXEL <b>CLASH</b></span>
+            <span>PIXEL <b>GAME</b></span>
             <small>POWER BY: ORACORE TEAM</small>
           </span>
         </button>
@@ -618,7 +792,78 @@ function App() {
       </header>
 
       <div className="scanlines" aria-hidden="true" />
-      {page === "menu" && (
+      {page === "hub" && (
+        <section className="game-hub">
+          <div className="hub-heading">
+            <div>
+              <span className="eyebrow">PLAY. COMPETE. CONNECT.</span>
+              <h1>PIXEL GAME</h1>
+            </div>
+            <div className="hub-stats">
+              <span><b>3</b> GAMES</span>
+              <span><b>12</b> MAX PLAYERS</span>
+            </div>
+          </div>
+          <div className="game-library">
+            <article className="game-card game-card-clash">
+              <div className="game-card-art" aria-hidden="true">
+                <div className="game-card-orbit orbit-one" />
+                <div className="game-card-orbit orbit-two" />
+                <FighterPortrait characterId={profile.characterId} cosmetics={profile.cosmetics} large />
+              </div>
+              <div className="game-card-content">
+                <div className="game-card-status"><span className="status-dot" /> AVAILABLE NOW</div>
+                <h2>PIXEL CLASH</h2>
+                <p>Multiplayer pixel-art fighting game.</p>
+                <div className="game-card-meta"><span>1-12 PLAYERS</span><span>MULTIPLAYER</span></div>
+                <div className="game-card-actions">
+                  <button className="primary-button" onClick={() => setPage("clash")}>PLAY</button>
+                  <button className="secondary-button" onClick={() => setPage("characterSelect")}>VIEW DETAILS</button>
+                </div>
+              </div>
+            </article>
+            <article className="game-card game-card-reaction">
+              <div className="game-card-art reaction-art" aria-hidden="true">
+                {["#ef6a75", "#66d8ee", "#ffd37b", "#9b7dea", "#74d8a0"].map((color, index) => (
+                  <span key={color} style={{ "--orb-color": color, "--orb-index": index } as CSSProperties} />
+                ))}
+              </div>
+              <div className="game-card-content">
+                <div className="game-card-status"><span className="status-dot" /> AVAILABLE NOW</div>
+                <h2>PIXEL REACTION</h2>
+                <p>Color-based chain reaction strategy game.</p>
+                <div className="game-card-meta"><span>2-12 PLAYERS</span><span>TURN-BASED</span></div>
+                <div className="game-card-actions">
+                  <button className="primary-button" onClick={() => enterArcade("reaction")}>PLAY</button>
+                  <button className="secondary-button" onClick={() => setGameDetails(gameDetails === "reaction" ? null : "reaction")}>
+                    {gameDetails === "reaction" ? "HIDE DETAILS" : "VIEW DETAILS"}
+                  </button>
+                </div>
+              </div>
+              {gameDetails === "reaction" && <div className="game-card-details">Place and explode orbs in a deterministic board battle. Play online with 2-12 players, unique colors and symbols, scalable boards, and turn timers.</div>}
+            </article>
+            <article className="game-card game-card-imposter">
+              <div className="game-card-art imposter-art" aria-hidden="true">
+                <span className="imposter-eye eye-left" /><span className="imposter-eye eye-right" />
+              </div>
+              <div className="game-card-content">
+                <div className="game-card-status"><span className="status-dot" /> AVAILABLE NOW</div>
+                <h2>PIXEL IMPOSTER</h2>
+                <p>Find the imposters through secret-word clues.</p>
+                <div className="game-card-meta"><span>4-12 PLAYERS</span><span>SOCIAL DEDUCTION</span></div>
+                <div className="game-card-actions">
+                  <button className="primary-button" onClick={() => enterArcade("imposter")}>PLAY</button>
+                  <button className="secondary-button" onClick={() => setGameDetails(gameDetails === "imposter" ? null : "imposter")}>
+                    {gameDetails === "imposter" ? "HIDE DETAILS" : "VIEW DETAILS"}
+                  </button>
+                </div>
+              </div>
+              {gameDetails === "imposter" && <div className="game-card-details">Receive private secret words, give clues, discuss in real time, and vote. The server hides roles and words until the final reveal.</div>}
+            </article>
+          </div>
+        </section>
+      )}
+      {page === "clash" && (
         <section className="menu-screen">
           <div className="menu-art">
             <div className="moon" />
@@ -642,15 +887,49 @@ function App() {
               setSelectedCharacterId(profile.characterId);
               setPage("characterSelect");
             }} />
-            <MenuButton title="CREATE CHARACTER" detail="Build and save a custom look" icon="07" onClick={() => goCustomize("menu")} />
+            <MenuButton title="CREATE CHARACTER" detail="Build and save a custom look" icon="07" onClick={() => goCustomize("clash")} />
             <MenuButton title="CONTROLS & SKILLS" detail="View keyboard, touch and combat moves" icon="08" onClick={() => setPage("controls")} />
             <div className="menu-footer">
-              <button onClick={() => goCustomize("menu")}>FIGHTER LAB</button>
+              <button onClick={() => goCustomize("clash")}>FIGHTER LAB</button>
               <button onClick={() => setPage("settings")}>SETTINGS</button>
             </div>
             <div className="offline-note"><span className="status-dot" /> SOLO MODES WORK OFFLINE</div>
           </div>
         </section>
+      )}
+
+      {page === "arcadeLobby" && (
+        <ArcadeLobby
+          gameType={selectedArcadeGame}
+          connected={connected}
+          room={arcadeRoom}
+          error={arcadeError || connectionError}
+          notice={arcadeNotice}
+          playerId={arcadePlayerId}
+          onCreate={createArcadeRoom}
+          onJoin={joinArcadeRoom}
+          onReady={(ready) => sendArcadeAction("arcade:ready", { ready })}
+          onSettings={(settings) => sendArcadeAction("arcade:settings", settings)}
+          onStart={() => sendArcadeAction("arcade:start")}
+          onCopyCode={copyArcadeCode}
+          onCopyLink={copyArcadeLink}
+          onLeave={closeArcadeRoom}
+          onBack={() => setPage("hub")}
+        />
+      )}
+      {page === "arcadeMatch" && arcadeRoom && (
+        <ArcadeMatch
+          room={arcadeRoom}
+          state={arcadeState}
+          error={arcadeError || connectionError}
+          onReactionMove={(row, column) => sendArcadeAction("arcade:reaction:move", { row, column })}
+          onClue={(text) => sendArcadeAction("arcade:imposter:clue", { text })}
+          onVote={(targetPlayerId) => sendArcadeAction("arcade:imposter:vote", { targetPlayerId })}
+          onChat={(text) => sendArcadeAction("arcade:imposter:chat", { text })}
+          onReport={(targetPlayerId) => sendArcadeAction("arcade:imposter:report", { targetPlayerId, reason: "In-game report" })}
+          onLeave={closeArcadeRoom}
+          onBackToLobby={() => sendArcadeAction("arcade:restart")}
+        />
       )}
 
       {page === "characterSelect" && (
@@ -690,7 +969,7 @@ function App() {
               );
             })()}
           </div>
-          <button className="back-button" onClick={() => setPage("menu")}>← BACK TO MAIN MENU</button>
+          <button className="back-button" onClick={() => setPage("clash")}>← BACK TO PIXEL CLASH</button>
         </section>
       )}
 
@@ -1013,7 +1292,7 @@ function App() {
             </select>
           </label>
           <p className="muted">Keyboard: A/D move · W jump · S crouch/drop through platforms · {profile.dropDownKey === "ARROWDOWN" ? "Arrow Down" : profile.dropDownKey} drop key · Space block · J/K/L attack · U/I abilities · F3 debug · F4 colliders.</p>
-          <button className="back-button" onClick={() => setPage("menu")}>← BACK TO MAIN MENU</button>
+          <button className="back-button" onClick={() => setPage("clash")}>← BACK TO PIXEL CLASH</button>
         </section>
       )}
 
@@ -1029,7 +1308,7 @@ function App() {
             <article className="controls-card"><span className="eyebrow">SPECIALS</span><h3>Spend your energy</h3><p><kbd>U</kbd> fighter special · <kbd>P</kbd> secondary skill · <kbd>O</kbd> Spirit Blast · <kbd>I</kbd> ultimate.</p><p><kbd>SHIFT</kbd>+<kbd>J</kbd>+<kbd>K</kbd> Shadow Rush · <kbd>S</kbd>+<kbd>J</kbd>+<kbd>U</kbd> Sky Breaker.</p></article>
           </div>
           <p className="muted">On phones and tablets, use the on-screen movement, guard, attack and skill buttons. F3 toggles diagnostics and F4 toggles collision boxes.</p>
-          <button className="back-button" onClick={() => setPage("menu")}>← BACK TO MAIN MENU</button>
+          <button className="back-button" onClick={() => setPage("clash")}>← BACK TO PIXEL CLASH</button>
         </section>
       )}
 
@@ -1101,7 +1380,7 @@ function App() {
           </form>
         </div>
       )}
-      <footer className="site-footer"><span>ORIGINAL CHARACTERS · LOCAL SAVE · PIXEL ART</span><span>© PIXEL CLASH ARENA</span></footer>
+      <footer className="site-footer"><span>ORIGINAL GAMES · LOCAL SAVE · PIXEL ART</span><span>© PIXEL GAME</span></footer>
     </main>
   );
 }

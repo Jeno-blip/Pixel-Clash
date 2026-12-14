@@ -1,7 +1,8 @@
-# PIXEL CLASH: ADVENTURE ARENA
+# PIXEL GAME
 
-A 2D pixel-art fighting game with a browser multiplayer edition and a desktop
-Python/Pygame reference.
+PIXEL GAME is a browser game hub with three games: Pixel Clash, Pixel Reaction,
+and Pixel Imposter. Pixel Clash is a 2D pixel-art fighting game; a desktop
+Python/Pygame reference is also included.
 
 The desktop Python game remains available as a reference. A browser version
 now lives in `web/`, with shared combat rules in `shared/` and a Socket.IO
@@ -25,6 +26,14 @@ Touch controls include a
 dedicated Drop button.
 Developers can toggle the diagnostics panel with `F3` and collision boxes
 with `F4`.
+
+Pixel Reaction is a server-authoritative, turn-based chain reaction game for
+2-12 players. Room settings support automatic or selected board sizes and turn
+timers; each player receives a unique color and symbol. Pixel Imposter is a
+4-12 player social deduction game with private word-pair assignments, timed
+clues and discussion, real-time chat, voting, elimination, and server-resolved
+win conditions. Create a room and share its invite code or link to play either
+game with friends.
 
 Combat combos work in Solo, Adventure, Training, and online matches: press
 `J, J, K` for Dragon Strike, `K, K, U` for Lightning Kick, `Shift+J+K` for
@@ -72,8 +81,9 @@ cd "$HOME\G-X\pixel-clash"
 npm run dev
 ```
 
-Open `http://localhost:5173`. Solo, Adventure, and Training work offline;
-online rooms require the multiplayer service to be running.
+Open `http://localhost:5173`. Solo, Adventure, and Training in Pixel Clash work
+offline. Pixel Reaction and Pixel Imposter, and Pixel Clash online rooms, need
+the multiplayer service to be running.
 
 For same-Wi-Fi testing, find the host computer's LAN IPv4 address, then set
 the server's allowed browser origins before starting it:

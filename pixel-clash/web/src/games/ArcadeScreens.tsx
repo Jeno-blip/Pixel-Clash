@@ -1,0 +1,510 @@
+import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
+
+export type ArcadeGameType = "reaction" | "imposter";
+export type ArcadePlayer = {
+  seat: number;
+  playerId: string;
+  name: string;
+  isHost: boolean;
+  ready: boolean;
+  connected: boolean;
+  eliminated: boolean;
+};
+export type ArcadeRoom = {
+  roomCode: string;
+  roomName: string;
+  gameType: ArcadeGameType;
+  hostPlayerId: string;
+  maxPlayers: number;
+  settings: Record<string, string | number | boolean>;
+  hasPassword: boolean;
+  status: string;
+  players: ArcadePlayer[];
+};
+export type ReactionGameState = {
+  status: string;
+  gameType: "reaction";
+  rows: number;
+  columns: number;
+  cells: Array<{ ownerId: string | null; orbs: number }>;
+  players: Array<{ playerId: string; name: string; connected: boolean; color: string; symbol: string; eliminated: boolean; hasPlaced: boolean }>;
+  turnPlayerId: string | null;
+  turnDeadline: number;
+  firstPlacementComplete: boolean;
+  winnerPlayerId: string | null;
+  selfPlayerId: string;
+  revision: number;
+};
+export type ImposterGameState = {
+  status: string;
+  gameType: "imposter";
+  phase: string;
+  round: number;
+  maxRounds: number;
+  category: string;
+  players: Array<{ playerId: string; name: string; connected: boolean; eliminated: boolean; hasClue: boolean }>;
+  clues: Array<{ playerId: string; name: string; text: string; round: number }>;
+  chat: Array<{ messageId: string; playerId: string; name: string; text: string; createdAt: number; round: number }>;
+  clueTurnPlayerId: string | null;
+  phaseDeadline: number;
+  lastVotedOut: string | null;
+  lastVotedWasImposter: boolean | null;
+  winner: "normal" | "imposter" | null;
+  revision: number;
+  secretWord: string | null;
+  selfPlayerId: string;
+  selfIsImposter: boolean | null;
+  voted: boolean;
+  voteCounts?: Record<string, number>;
+  voteDetails?: Array<{ voterId: string; targetPlayerId: string }> | null;
+  roles?: Array<{ playerId: string; isImposter: boolean; word: string }>;
+  normalWord?: string;
+  imposterWord?: string;
+};
+
+type ArcadeLobbyProps = {
+  gameType: ArcadeGameType;
+  connected: boolean;
+  room: ArcadeRoom | null;
+  error: string;
+  notice: string;
+  playerId: string | null;
+  onCreate: (options: { roomName: string; password: string; settings: Record<string, string | number | boolean> }) => void;
+  onJoin: (code: string, password: string) => void;
+  onReady: (ready: boolean) => void;
+  onSettings: (settings: Record<string, string | number | boolean>) => void;
+  onStart: () => void;
+  onCopyCode: () => void;
+  onCopyLink: () => void;
+  onLeave: () => void;
+  onBack: () => void;
+};
+
+const REACTION_SETTINGS: Record<string, string | number | boolean> = { maxPlayers: 12, boardSize: "auto", turnSeconds: 60 };
+const IMPOSTER_SETTINGS: Record<string, string | number | boolean> = {
+  maxPlayers: 10,
+  imposters: 2,
+  clueSeconds: 30,
+  discussionSeconds: 60,
+  votingSeconds: 30,
+  rounds: 5,
+  category: "",
+  anonymousVotes: true,
+  filterProfanity: true,
+};
+
+export function ArcadeLobby({
+  gameType, connected, room, error, notice, playerId, onCreate, onJoin, onReady, onSettings, onStart, onCopyCode, onCopyLink, onLeave, onBack,
+}: ArcadeLobbyProps) {
+  const isReaction = gameType === "reaction";
+  const minimumPlayers = isReaction ? 2 : 4;
+  const [roomName, setRoomName] = useState(isReaction ? "Pixel Reaction Room" : "Pixel Imposter Room");
+  const [password, setPassword] = useState("");
+  const [joinCode, setJoinCode] = useState(new URLSearchParams(window.location.search).get("room")?.toUpperCase() ?? "");
+  const [joinPassword, setJoinPassword] = useState("");
+  const [settings, setSettings] = useState({ ...(isReaction ? REACTION_SETTINGS : IMPOSTER_SETTINGS) });
+  const mine = room?.players.find((player) => player.playerId === playerId);
+  const everyoneReady = Boolean(room && room.players.length >= minimumPlayers && room.players.every((player) => player.ready && player.connected));
+  const updateSetting = (key: string, value: string | number | boolean) => {
+    const updated = { ...settings, [key]: value };
+    setSettings(updated);
+    onSettings({ [key]: value });
+  };
+  const create = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    onCreate({ roomName, password, settings });
+  };
+  const join = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    onJoin(joinCode, joinPassword);
+  };
+
+  return (
+    <section className="content-card arcade-lobby">
+      <div className="section-label">{isReaction ? "TURN-BASED STRATEGY" : "SOCIAL DEDUCTION"} · MULTIPLAYER</div>
+      <h2>{isReaction ? "PIXEL REACTION" : "PIXEL IMPOSTER"}</h2>
+      <p className="muted">{isReaction
+        ? "Take turns placing orbs, trigger chain reactions, and outlast every rival."
+        : "Give clues, discuss the secret word, and vote out the players who received a different word."}</p>
+      <div className={`connection-line ${connected ? "connected" : ""}`}><span className="status-dot" />{connected ? "SERVER CONNECTED" : "CONNECTING TO MULTIPLAYER"}</div>
+      {error && <p className="error-message" role="alert">{error}</p>}
+      {notice && <p className="notice-message" role="status">{notice}</p>}
+      {room ? (
+        <div className="room-panel">
+          <div className="room-heading">
+            <div><span className="eyebrow">{room.players.length}/{room.maxPlayers} PLAYERS · {room.status.toUpperCase()}</span><h3>{room.roomName}</h3></div>
+            <span className="room-map">{isReaction ? "CHAIN REACTION" : `${room.settings.imposters} IMPOSTER(S) · ${room.settings.rounds} ROUNDS`}</span>
+          </div>
+          <div className="room-code-block">
+            <span className="eyebrow">ROOM CODE</span><strong>{room.roomCode}</strong>
+            <button className="small-button" onClick={onCopyCode}>COPY CODE</button>
+            <button className="small-button" onClick={onCopyLink}>COPY INVITE LINK</button>
+          </div>
+          <div className="lobby-players">
+            {room.players.map((player) => (
+              <div className={`lobby-player arcade-player ${player.connected ? "" : "disconnected"}`} key={player.playerId}>
+                <span className="arcade-seat">{String(player.seat + 1).padStart(2, "0")}</span>
+                <div><b>{player.name}{player.isHost ? " · HOST" : ""}{player.playerId === playerId ? " · YOU" : ""}</b><span>{player.connected ? "CONNECTED" : "RECONNECTING"}</span></div>
+                <strong className={player.ready ? "ready-word" : "not-ready"}>{player.ready ? "READY" : "NOT READY"}</strong>
+              </div>
+            ))}
+            {room.players.length < room.maxPlayers && <div className="waiting-player">ROOM OPEN · {room.maxPlayers - room.players.length} OPEN SEATS</div>}
+          </div>
+          {room.status === "lobby" && mine?.isHost && (
+            <div className="room-settings-panel">
+              <span className="eyebrow">HOST GAME SETTINGS</span>
+              {isReaction ? (
+                <div className="arena-room-grid">
+                  <label className="field-label">MAX PLAYERS
+                    <select value={String(room.settings.maxPlayers)} onChange={(event) => updateSetting("maxPlayers", Number(event.target.value))}>
+                      {[2, 4, 6, 8, 10, 12].map((count) => <option value={count} key={count}>{count} PLAYERS</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">BOARD SIZE
+                    <select value={String(room.settings.boardSize)} onChange={(event) => updateSetting("boardSize", event.target.value)}>
+                      <option value="auto">AUTO</option><option value="small">SMALL</option><option value="medium">MEDIUM</option><option value="large">LARGE</option>
+                    </select>
+                  </label>
+                  <label className="field-label">TURN TIMER
+                    <select value={String(room.settings.turnSeconds)} onChange={(event) => updateSetting("turnSeconds", Number(event.target.value))}>
+                      {[30, 45, 60, 90].map((seconds) => <option key={seconds} value={seconds}>{seconds} SECONDS</option>)}
+                    </select>
+                  </label>
+                </div>
+              ) : (
+                <div className="arena-room-grid">
+                  <label className="field-label">MAX PLAYERS
+                    <select value={String(room.settings.maxPlayers)} onChange={(event) => updateSetting("maxPlayers", Number(event.target.value))}>
+                      {[4, 5, 6, 7, 8, 9, 10, 11, 12].map((count) => <option value={count} key={count}>{count} PLAYERS</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">IMPOSTERS
+                    <select value={String(room.settings.imposters)} onChange={(event) => updateSetting("imposters", Number(event.target.value))}>
+                      {[1, 2].map((count) => <option value={count} key={count} disabled={count === 2 && Number(room.settings.maxPlayers) < 7}>{count} IMPOSTER{count > 1 ? "S" : ""}</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">CLUE TIMER
+                    <select value={String(room.settings.clueSeconds)} onChange={(event) => updateSetting("clueSeconds", Number(event.target.value))}>
+                      {[15, 20, 30, 45].map((seconds) => <option key={seconds} value={seconds}>{seconds} SECONDS</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">DISCUSSION TIMER
+                    <select value={String(room.settings.discussionSeconds)} onChange={(event) => updateSetting("discussionSeconds", Number(event.target.value))}>
+                      {[30, 45, 60, 90, 120].map((seconds) => <option key={seconds} value={seconds}>{seconds} SECONDS</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">VOTING TIMER
+                    <select value={String(room.settings.votingSeconds)} onChange={(event) => updateSetting("votingSeconds", Number(event.target.value))}>
+                      {[15, 30, 45, 60].map((seconds) => <option key={seconds} value={seconds}>{seconds} SECONDS</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">ROUND LIMIT
+                    <select value={String(room.settings.rounds)} onChange={(event) => updateSetting("rounds", Number(event.target.value))}>
+                      {[3, 4, 5, 6, 8, 10].map((count) => <option value={count} key={count}>{count} ROUNDS</option>)}
+                    </select>
+                  </label>
+                  <label className="field-label">WORD CATEGORY
+                    <select value={String(room.settings.category)} onChange={(event) => updateSetting("category", event.target.value)}>
+                      <option value="">RANDOM</option>
+                      {["Food", "Animals", "Technology", "Places", "Nature", "Entertainment", "Everyday Objects"].map((category) => <option value={category} key={category}>{category.toUpperCase()}</option>)}
+                    </select>
+                  </label>
+                  <label className="check-field"><input type="checkbox" checked={Boolean(room.settings.anonymousVotes)} onChange={(event) => updateSetting("anonymousVotes", event.target.checked)} /> ANONYMOUS VOTING</label>
+                  <label className="check-field"><input type="checkbox" checked={Boolean(room.settings.filterProfanity)} onChange={(event) => updateSetting("filterProfanity", event.target.checked)} /> FILTER PROFANITY IN CHAT</label>
+                </div>
+              )}
+              {room.hasPassword && <p className="muted">This room is private. Share the password with invited players.</p>}
+            </div>
+          )}
+          {room.status === "lobby" && (
+            <div className="lobby-actions">
+              <button className="primary-button" disabled={!mine || !connected} onClick={() => onReady(!mine?.ready)}>{mine?.ready ? "CANCEL READY" : "READY"}</button>
+              {mine?.isHost && <button className="secondary-button" disabled={!everyoneReady} onClick={onStart}>START MATCH</button>}
+              {!mine?.isHost && <span className="muted">{room.players.length < minimumPlayers ? `Waiting for ${minimumPlayers - room.players.length} more player(s).` : "Waiting for the host to start."}</span>}
+            </div>
+          )}
+          {room.status !== "lobby" && <div className="countdown-message">{room.status === "finished" ? "MATCH COMPLETE" : "MATCH IN PROGRESS"}</div>}
+          <button className="text-button" onClick={onLeave}>LEAVE ROOM</button>
+        </div>
+      ) : (
+        <div className="arcade-room-forms">
+          <form className="arcade-form" onSubmit={create}>
+            <span className="eyebrow">CREATE A ROOM</span>
+            <label className="field-label">ROOM NAME<input value={roomName} maxLength={32} onChange={(event) => setRoomName(event.target.value)} /></label>
+            <label className="field-label">ROOM PASSWORD · OPTIONAL<input type="password" maxLength={64} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+            {isReaction ? (
+              <div className="arena-room-grid">
+                <label className="field-label">MAX PLAYERS
+                  <select value={settings.maxPlayers as number} onChange={(event) => setSettings({ ...settings, maxPlayers: Number(event.target.value) })}>
+                    {[2, 4, 6, 8, 10, 12].map((count) => <option value={count} key={count}>{count} PLAYERS</option>)}
+                  </select>
+                </label>
+                <label className="field-label">BOARD SIZE
+                  <select value={settings.boardSize as string} onChange={(event) => setSettings({ ...settings, boardSize: event.target.value })}>
+                    <option value="auto">AUTO</option><option value="small">SMALL</option><option value="medium">MEDIUM</option><option value="large">LARGE</option>
+                  </select>
+                </label>
+                <label className="field-label">TURN TIMER
+                  <select value={settings.turnSeconds as number} onChange={(event) => setSettings({ ...settings, turnSeconds: Number(event.target.value) })}>
+                    {[30, 45, 60, 90].map((seconds) => <option key={seconds} value={seconds}>{seconds} SECONDS</option>)}
+                  </select>
+                </label>
+              </div>
+            ) : (
+              <div className="arena-room-grid">
+                <label className="field-label">MAX PLAYERS
+                  <select value={settings.maxPlayers as number} onChange={(event) => setSettings({ ...settings, maxPlayers: Number(event.target.value) })}>
+                    {[4, 5, 6, 7, 8, 9, 10, 11, 12].map((count) => <option value={count} key={count}>{count} PLAYERS</option>)}
+                  </select>
+                </label>
+                <label className="field-label">IMPOSTERS
+                  <select value={settings.imposters as number} onChange={(event) => setSettings({ ...settings, imposters: Number(event.target.value) })}>
+                    <option value={1}>1 IMPOSTER</option><option value={2} disabled={(settings.maxPlayers as number) < 7}>2 IMPOSTERS</option>
+                  </select>
+                </label>
+                <label className="field-label">CLUE TIMER
+                  <select value={settings.clueSeconds as number} onChange={(event) => setSettings({ ...settings, clueSeconds: Number(event.target.value) })}>
+                    {[15, 20, 30, 45].map((seconds) => <option key={seconds} value={seconds}>{seconds} SECONDS</option>)}
+                  </select>
+                </label>
+                <label className="field-label">DISCUSSION TIMER
+                  <select value={settings.discussionSeconds as number} onChange={(event) => setSettings({ ...settings, discussionSeconds: Number(event.target.value) })}>
+                    {[30, 45, 60, 90, 120].map((seconds) => <option key={seconds} value={seconds}>{seconds} SECONDS</option>)}
+                  </select>
+                </label>
+                <label className="field-label">VOTING TIMER
+                  <select value={settings.votingSeconds as number} onChange={(event) => setSettings({ ...settings, votingSeconds: Number(event.target.value) })}>
+                    {[15, 30, 45, 60].map((seconds) => <option key={seconds} value={seconds}>{seconds} SECONDS</option>)}
+                  </select>
+                </label>
+                <label className="field-label">ROUND LIMIT
+                  <select value={settings.rounds as number} onChange={(event) => setSettings({ ...settings, rounds: Number(event.target.value) })}>
+                    {[3, 4, 5, 6, 8, 10].map((count) => <option value={count} key={count}>{count} ROUNDS</option>)}
+                  </select>
+                </label>
+                <label className="field-label">WORD CATEGORY
+                  <select value={settings.category as string} onChange={(event) => setSettings({ ...settings, category: event.target.value })}>
+                    <option value="">RANDOM</option>
+                    {["Food", "Animals", "Technology", "Places", "Nature", "Entertainment", "Everyday Objects"].map((category) => <option value={category} key={category}>{category.toUpperCase()}</option>)}
+                  </select>
+                </label>
+                <label className="check-field"><input type="checkbox" checked={Boolean(settings.anonymousVotes)} onChange={(event) => setSettings({ ...settings, anonymousVotes: event.target.checked })} /> ANONYMOUS VOTING</label>
+                <label className="check-field"><input type="checkbox" checked={Boolean(settings.filterProfanity)} onChange={(event) => setSettings({ ...settings, filterProfanity: event.target.checked })} /> FILTER PROFANITY IN CHAT</label>
+              </div>
+            )}
+            <button className="primary-button" type="submit" disabled={!connected}>CREATE ROOM</button>
+          </form>
+          <form className="arcade-form join-card" onSubmit={join}>
+            <span className="eyebrow">JOIN A ROOM</span>
+            <label className="field-label">INVITE CODE<input value={joinCode} maxLength={8} placeholder={isReaction ? "PR-72841" : "PI-72841"} onChange={(event) => setJoinCode(event.target.value.toUpperCase())} /></label>
+            <label className="field-label">PASSWORD · IF REQUIRED<input type="password" maxLength={64} value={joinPassword} onChange={(event) => setJoinPassword(event.target.value)} /></label>
+            <button className="secondary-button" type="submit" disabled={!connected}>JOIN ROOM</button>
+          </form>
+        </div>
+      )}
+      <button className="back-button" onClick={room ? onLeave : onBack}>{room ? "← LEAVE ROOM" : "← GAME LIBRARY"}</button>
+    </section>
+  );
+}
+
+type ArcadeMatchProps = {
+  room: ArcadeRoom;
+  state: ReactionGameState | ImposterGameState | null;
+  error: string;
+  onReactionMove: (row: number, column: number) => void;
+  onClue: (text: string) => void;
+  onVote: (playerId: string) => void;
+  onChat: (text: string) => void;
+  onReport: (playerId: string) => void;
+  onLeave: () => void;
+  onBackToLobby: () => void;
+};
+
+export function ArcadeMatch({ room, state, error, onReactionMove, onClue, onVote, onChat, onReport, onLeave, onBackToLobby }: ArcadeMatchProps) {
+  if (!state) return <section className="content-card arcade-match"><div className="game-loading">SYNCING AUTHORITATIVE MATCH STATE…</div></section>;
+  return state.gameType === "reaction"
+    ? <ReactionMatch room={room} state={state} error={error} onMove={onReactionMove} onLeave={onLeave} />
+    : <ImposterMatch room={room} state={state} error={error} onClue={onClue} onVote={onVote} onChat={onChat} onReport={onReport} onLeave={onLeave} onBackToLobby={onBackToLobby} />;
+}
+
+function ReactionMatch({ room, state, error, onMove, onLeave }: {
+  room: ArcadeRoom;
+  state: ReactionGameState;
+  error: string;
+  onMove: (row: number, column: number) => void;
+  onLeave: () => void;
+}) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, []);
+  const isMyTurn = state.turnPlayerId === state.selfPlayerId && state.status === "playing";
+  const remaining = Math.max(0, Math.ceil((state.turnDeadline - now) / 1000));
+  const currentPlayer = state.players.find((player) => player.playerId === state.turnPlayerId);
+  const winningPlayer = state.players.find((player) => player.playerId === state.winnerPlayerId);
+  return (
+    <section className="content-card arcade-match">
+      <div className="game-toolbar">
+        <div><span className="section-label">PIXEL REACTION · {state.rows} × {state.columns}</span><span className="connection-indicator">{isMyTurn ? `YOUR TURN · ${remaining}S` : `${currentPlayer?.name ?? "MATCH"} · ${remaining}S`}</span></div>
+        <button className="small-button" onClick={onLeave}>LEAVE MATCH</button>
+      </div>
+      {error && <p className="error-message" role="alert">{error}</p>}
+      <div className="reaction-scoreboard">
+        {state.players.map((player) => (
+          <div className={`reaction-player ${player.playerId === state.turnPlayerId ? "active" : ""} ${player.eliminated ? "eliminated" : ""}`} key={player.playerId} style={{ "--player-color": player.color } as CSSProperties}>
+            <span className="reaction-symbol">{player.symbol}</span><b>{player.name}</b>
+            <small>{player.eliminated ? "OUT" : player.playerId === state.selfPlayerId ? "YOU" : player.connected ? "IN" : "OFFLINE"}</small>
+          </div>
+        ))}
+      </div>
+      <p className="muted">{state.firstPlacementComplete ? "Own territory, build orbs, and trigger chain reactions to take cells." : "Opening turns: every player must place at least one orb before eliminations begin."}</p>
+      <div className="reaction-board-scroll">
+        <div className="reaction-board" style={{ gridTemplateColumns: `repeat(${state.columns}, minmax(27px, 1fr))`, minWidth: `${state.columns * 31}px` }}>
+          {state.cells.map((cell, index) => {
+            const row = Math.floor(index / state.columns);
+            const column = index % state.columns;
+            const owner = state.players.find((player) => player.playerId === cell.ownerId);
+            const disabled = !isMyTurn || Boolean(cell.ownerId && cell.ownerId !== state.selfPlayerId);
+            return (
+              <button
+                type="button"
+                key={`${row}-${column}`}
+                className={`reaction-cell ${cell.orbs ? "occupied" : ""} ${disabled ? "locked" : ""}`}
+                style={owner ? { "--cell-color": owner.color } as CSSProperties : undefined}
+                onClick={() => onMove(row, column)}
+                disabled={disabled}
+                aria-label={`Row ${row + 1}, column ${column + 1}${owner ? `, ${owner.name}, ${cell.orbs} orbs` : ", empty"}`}
+              >
+                {cell.orbs > 0 && <span className={`reaction-orbs orb-count-${Math.min(cell.orbs, 4)}`}>{Array.from({ length: Math.min(cell.orbs, 4) }, (_, orb) => <i key={orb} />)}</span>}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      {state.status === "finished" && <div className="arcade-result"><span className="eyebrow">MATCH COMPLETE</span><h3>{winningPlayer ? `${winningPlayer.name} WINS` : "MATCH DRAWN"}</h3><button className="primary-button" onClick={onLeave}>RETURN TO GAME LIBRARY</button></div>}
+    </section>
+  );
+}
+
+function ImposterMatch({ room, state, error, onClue, onVote, onChat, onReport, onLeave, onBackToLobby }: {
+  room: ArcadeRoom;
+  state: ImposterGameState;
+  error: string;
+  onClue: (text: string) => void;
+  onVote: (playerId: string) => void;
+  onChat: (text: string) => void;
+  onReport: (playerId: string) => void;
+  onLeave: () => void;
+  onBackToLobby: () => void;
+}) {
+  const [clue, setClue] = useState("");
+  const [message, setMessage] = useState("");
+  const [muted, setMuted] = useState<string[]>([]);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, []);
+  const remaining = Math.max(0, Math.ceil((state.phaseDeadline - now) / 1000));
+  const currentPlayer = state.players.find((player) => player.playerId === state.clueTurnPlayerId);
+  const canGiveClue = state.phase === "clues" && state.clueTurnPlayerId === state.selfPlayerId;
+  const me = state.players.find((player) => player.playerId === state.selfPlayerId);
+  const submitClue = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    onClue(clue);
+    setClue("");
+  };
+  const submitChat = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    onChat(message);
+    setMessage("");
+  };
+  const winnerTitle = state.winner === "normal" ? "NORMAL PLAYERS WIN" : state.winner === "imposter" ? "IMPOSTERS WIN" : null;
+  const votedPlayer = state.players.find((player) => player.playerId === state.lastVotedOut);
+  return (
+    <section className="content-card arcade-match imposter-match">
+      <div className="game-toolbar">
+        <div><span className="section-label">PIXEL IMPOSTER · ROUND {state.round}/{state.maxRounds}</span><span className="connection-indicator">{state.phase.toUpperCase()} · {remaining > 0 ? `${remaining}S` : "WAITING"}</span></div>
+        <button className="small-button" onClick={onLeave}>LEAVE MATCH</button>
+      </div>
+      {error && <p className="error-message" role="alert">{error}</p>}
+      {state.secretWord && state.phase !== "finished" && (
+        <div className={`secret-word-card ${state.selfIsImposter ? "secret-imposter" : ""}`}>
+          <span className="eyebrow">YOUR SECRET WORD · {state.category.toUpperCase()}</span><strong>{state.secretWord}</strong>
+          <small>{state.selfIsImposter ? "Blend in. Your word is close, but not the same." : "Give clues without saying the word."}</small>
+        </div>
+      )}
+      <div className="imposter-layout">
+        <div className="imposter-main-panel">
+          <div className="imposter-phase-heading">
+            <span className="eyebrow">{state.phase === "reveal" ? "MEMORIZE YOUR WORD" : state.phase === "clues" ? `CLUE TURN · ${currentPlayer?.name ?? "COMPLETE"}` : state.phase === "discussion" ? "OPEN DISCUSSION" : state.phase === "voting" ? "CAST YOUR VOTE" : "ROUND RESULTS"}</span>
+            <h3>{state.phase === "reveal" ? "Keep it secret." : state.phase === "clues" ? "Give a subtle clue." : state.phase === "discussion" ? "Who sounds suspicious?" : state.phase === "voting" ? "Who is the imposter?" : winnerTitle ?? (votedPlayer ? `${votedPlayer.name} was voted out` : "The vote was tied")}</h3>
+          </div>
+          {state.phase === "clues" && (
+            <div>
+              <div className="clue-history">
+                {state.clues.length ? state.clues.map((entry, index) => <div className="clue-entry" key={`${entry.playerId}-${index}`}><b>{entry.name}</b><span>{entry.text}</span></div>) : <p className="muted">No clues yet. Clues are visible to everyone once submitted.</p>}
+              </div>
+              {canGiveClue && !me?.hasClue && <form className="arcade-chat-form" onSubmit={submitClue}><input value={clue} maxLength={100} minLength={2} placeholder="Give a short clue…" onChange={(event) => setClue(event.target.value)} /><button className="primary-button">SUBMIT CLUE</button></form>}
+              {!canGiveClue && <p className="muted">{currentPlayer ? `Waiting for ${currentPlayer.name} to submit a clue…` : "All clues are in."}</p>}
+            </div>
+          )}
+          {state.phase === "discussion" && (
+            <div className="imposter-chat">
+              <div className="chat-log">
+                {state.chat.filter((entry) => entry.round === state.round && !muted.includes(entry.playerId)).map((entry) => (
+                  <div className="chat-message" key={entry.messageId}><b>{entry.name}</b><span>{entry.text}</span>{entry.playerId !== state.selfPlayerId && <button title="Mute player" onClick={() => setMuted((current) => [...current, entry.playerId])}>MUTE</button>}</div>
+                ))}
+                {!state.chat.some((entry) => entry.round === state.round && !muted.includes(entry.playerId)) && <p className="muted">Discuss the clues here. Avoid typing secret words into chat.</p>}
+              </div>
+              <form className="arcade-chat-form" onSubmit={submitChat}><input value={message} maxLength={240} placeholder="Message everyone…" onChange={(event) => setMessage(event.target.value)} /><button className="primary-button">SEND</button></form>
+            </div>
+          )}
+          {state.phase === "voting" && (
+            <div className="vote-grid">
+              {state.players.filter((player) => !player.eliminated && player.playerId !== state.selfPlayerId).map((player) => (
+                <button className="vote-player" key={player.playerId} disabled={state.voted} onClick={() => onVote(player.playerId)}><span>{player.name}</span><small>{state.voted ? "VOTE LOCKED" : "VOTE OUT"}</small></button>
+              ))}
+              {state.voted && <p className="notice-message">Your vote is locked. The tally stays hidden until voting ends.</p>}
+            </div>
+          )}
+          {state.phase === "results" && (
+            <div className="vote-results">
+              <p>{votedPlayer ? `${votedPlayer.name} was ${state.lastVotedWasImposter ? "an IMPOSTER" : "not an imposter"}.` : "The vote was tied; nobody was eliminated."}</p>
+              {state.voteCounts && Object.entries(state.voteCounts).map(([id, count]) => <div key={id}><span>{state.players.find((player) => player.playerId === id)?.name ?? "Unknown"}</span><b>{count} vote{count === 1 ? "" : "s"}</b></div>)}
+              {state.voteDetails && <p className="muted">{state.voteDetails.map((vote) => `${state.players.find((player) => player.playerId === vote.voterId)?.name} → ${state.players.find((player) => player.playerId === vote.targetPlayerId)?.name}`).join(" · ")}</p>}
+              {winnerTitle && <h3 className="winner-announcement">{winnerTitle}</h3>}
+            </div>
+          )}
+          {state.status === "finished" && (
+            <div className="final-roles">
+              <h3>{winnerTitle}</h3>
+              <p className="muted">The words and roles are now revealed.</p>
+              {state.roles?.map((role) => <div key={role.playerId}><span>{state.players.find((player) => player.playerId === role.playerId)?.name}</span><b>{role.isImposter ? "IMPOSTER" : "NORMAL"} · {role.word}</b></div>)}
+              {room.hostPlayerId === state.selfPlayerId
+                ? <button className="primary-button" onClick={onBackToLobby}>RETURN TO GAME LOBBY</button>
+                : <p className="muted">Waiting for the host to open the lobby again.</p>}
+              <button className="secondary-button" onClick={onLeave}>RETURN TO GAME LIBRARY</button>
+            </div>
+          )}
+          <div className="imposter-clues-compact">
+            {state.phase !== "clues" && state.clues.filter((entry) => entry.round === state.round).map((entry, index) => <div className="clue-entry" key={`${entry.playerId}-${index}`}><b>{entry.name}</b><span>{entry.text}</span></div>)}
+          </div>
+        </div>
+        <aside className="imposter-player-panel">
+          <span className="eyebrow">PLAYERS · {state.players.filter((player) => !player.eliminated).length} ACTIVE</span>
+          {state.players.map((player) => (
+            <div className={`imposter-player ${player.eliminated ? "eliminated" : ""}`} key={player.playerId}>
+              <span className="player-presence" />
+              <div><b>{player.name}{player.playerId === state.selfPlayerId ? " · YOU" : ""}</b><small>{player.eliminated ? "SPECTATING" : player.hasClue && state.phase === "clues" ? "CLUE GIVEN" : player.connected ? "ACTIVE" : "OFFLINE"}</small></div>
+              {state.phase === "discussion" && player.playerId !== state.selfPlayerId && !player.eliminated && <button onClick={() => onReport(player.playerId)} title={`Report ${player.name}`}>REPORT</button>}
+            </div>
+          ))}
+          <p className="muted imposter-rules-note">Normals win by eliminating all imposters. Imposters win by reaching parity or surviving the round limit.</p>
+        </aside>
+      </div>
+      <button className="back-button" onClick={onLeave}>← LEAVE MATCH</button>
+    </section>
+  );
+}

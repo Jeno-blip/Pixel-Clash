@@ -2,6 +2,7 @@ import express from "express";
 import { createServer } from "node:http";
 import { Server } from "socket.io";
 import { RoomManager } from "./RoomManager.js";
+import { ArcadeRoomManager } from "./ArcadeRoomManager.js";
 
 const port = Number(process.env.PORT ?? 3001);
 const configuredOrigins = (process.env.ALLOWED_ORIGINS ?? "")
@@ -38,6 +39,7 @@ const io = new Server(httpServer, {
   pingTimeout: 8_000,
 });
 const rooms = new RoomManager(io);
+const arcadeRooms = new ArcadeRoomManager(io);
 
 function validPayload(value) {
   return value && typeof value === "object" && !Array.isArray(value);
@@ -60,23 +62,40 @@ function acknowledge(callback, result) {
   if (typeof callback === "function") callback(result);
 }
 
+function clashRoomConflict(socket, payload) {
+  return Boolean(arcadeRooms.getPlayer(socket.id).room || arcadeRooms.findPlayerByToken(payload?.token));
+}
+
+function arcadeRoomConflict(socket, payload) {
+  return Boolean(rooms.getPlayer(socket.id).room || rooms.findPlayerByToken(payload?.token));
+}
+
 io.on("connection", (socket) => {
   const token = socket.handshake.auth?.playerToken;
-  if (typeof token === "string") rooms.resume(socket, token);
+  if (typeof token === "string") {
+    rooms.resume(socket, token);
+    arcadeRooms.resume(socket, token);
+  }
 
   socket.on("room:create", (payload, callback) => {
     if (!limited(socket, "room:create", 3, 10_000)) return acknowledge(callback, { ok: false, error: "Please wait before creating another room." });
-    acknowledge(callback, rooms.create(socket, validPayload(payload) ? payload : {}));
+    const data = validPayload(payload) ? payload : {};
+    if (clashRoomConflict(socket, data)) return acknowledge(callback, { ok: false, error: "Leave your current game room before joining another." });
+    acknowledge(callback, rooms.create(socket, data));
   });
 
   socket.on("room:join", (payload, callback) => {
     if (!limited(socket, "room:join", 8, 10_000)) return acknowledge(callback, { ok: false, error: "Too many join attempts. Please wait a moment." });
-    acknowledge(callback, rooms.join(socket, validPayload(payload) ? payload : {}));
+    const data = validPayload(payload) ? payload : {};
+    if (clashRoomConflict(socket, data)) return acknowledge(callback, { ok: false, error: "Leave your current game room before joining another." });
+    acknowledge(callback, rooms.join(socket, data));
   });
 
   socket.on("room:quick-match", (payload, callback) => {
     if (!limited(socket, "room:quick-match", 3, 10_000)) return acknowledge(callback, { ok: false, error: "Please wait before searching again." });
-    acknowledge(callback, rooms.quickMatch(socket, validPayload(payload) ? payload : {}));
+    const data = validPayload(payload) ? payload : {};
+    if (clashRoomConflict(socket, data)) return acknowledge(callback, { ok: false, error: "Leave your current game room before joining another." });
+    acknowledge(callback, rooms.quickMatch(socket, data));
   });
 
   socket.on("room:character", (payload, callback) => {
@@ -120,10 +139,79 @@ io.on("connection", (socket) => {
     acknowledge(callback, rooms.leave(socket));
   });
 
-  socket.on("disconnect", () => rooms.disconnect(socket));
+  socket.on("arcade:create", (payload, callback) => {
+    if (!limited(socket, "arcade:create", 3, 10_000)) return acknowledge(callback, { ok: false, error: "Please wait before creating another room." });
+    const data = validPayload(payload) ? payload : {};
+    if (arcadeRoomConflict(socket, data)) return acknowledge(callback, { ok: false, error: "Leave your current game room before joining another." });
+    acknowledge(callback, arcadeRooms.create(socket, data));
+  });
+
+  socket.on("arcade:join", (payload, callback) => {
+    if (!limited(socket, "arcade:join", 8, 10_000)) return acknowledge(callback, { ok: false, error: "Too many join attempts. Please wait a moment." });
+    const data = validPayload(payload) ? payload : {};
+    if (arcadeRoomConflict(socket, data)) return acknowledge(callback, { ok: false, error: "Leave your current game room before joining another." });
+    acknowledge(callback, arcadeRooms.join(socket, data));
+  });
+
+  socket.on("arcade:settings", (payload, callback) => {
+    if (!limited(socket, "arcade:settings", 4, 2_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
+    acknowledge(callback, arcadeRooms.updateSettings(socket, payload));
+  });
+
+  socket.on("arcade:ready", (payload, callback) => {
+    if (!limited(socket, "arcade:ready", 5, 2_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
+    acknowledge(callback, arcadeRooms.setReady(socket, payload?.ready));
+  });
+
+  socket.on("arcade:start", (_payload, callback) => {
+    if (!limited(socket, "arcade:start", 2, 5_000)) return acknowledge(callback, { ok: false, error: "Please wait before trying to start again." });
+    acknowledge(callback, arcadeRooms.start(socket));
+  });
+
+  socket.on("arcade:restart", (_payload, callback) => {
+    if (!limited(socket, "arcade:restart", 2, 5_000)) return acknowledge(callback, { ok: false, error: "Please wait before trying again." });
+    acknowledge(callback, arcadeRooms.restart(socket));
+  });
+
+  socket.on("arcade:reaction:move", (payload, callback) => {
+    if (!limited(socket, "arcade:reaction:move", 4, 1_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
+    acknowledge(callback, arcadeRooms.playReaction(socket, validPayload(payload) ? payload : {}));
+  });
+
+  socket.on("arcade:imposter:clue", (payload, callback) => {
+    if (!limited(socket, "arcade:imposter:clue", 3, 2_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
+    acknowledge(callback, arcadeRooms.submitClue(socket, validPayload(payload) ? payload : {}));
+  });
+
+  socket.on("arcade:imposter:vote", (payload, callback) => {
+    if (!limited(socket, "arcade:imposter:vote", 3, 2_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
+    acknowledge(callback, arcadeRooms.castVote(socket, validPayload(payload) ? payload : {}));
+  });
+
+  socket.on("arcade:imposter:chat", (payload, callback) => {
+    if (!limited(socket, "arcade:imposter:chat", 10, 5_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
+    acknowledge(callback, arcadeRooms.sendChat(socket, validPayload(payload) ? payload : {}));
+  });
+
+  socket.on("arcade:imposter:report", (payload, callback) => {
+    if (!limited(socket, "arcade:imposter:report", 3, 60_000)) return acknowledge(callback, { ok: false, error: "Please wait before submitting another report." });
+    acknowledge(callback, arcadeRooms.reportPlayer(socket, validPayload(payload) ? payload : {}));
+  });
+
+  socket.on("arcade:leave", (callback) => {
+    acknowledge(callback, arcadeRooms.leave(socket));
+  });
+
+  socket.on("disconnect", () => {
+    rooms.disconnect(socket);
+    arcadeRooms.disconnect(socket);
+  });
 });
 
-const tickTimer = setInterval(() => rooms.tick(), 1000 / 30);
+const tickTimer = setInterval(() => {
+  rooms.tick();
+  arcadeRooms.tick();
+}, 1000 / 30);
 tickTimer.unref();
 
 httpServer.listen(port, "0.0.0.0", () => {
