@@ -94,11 +94,13 @@ export type ImposterGameState = {
   selfPlayerId: string;
   selfIsImposter: boolean | null;
   voted: boolean;
+  discussionSkipVotes: number;
+  discussionSkipRequired: number;
+  selfSkippedDiscussion: boolean;
   voteCounts?: Record<string, number>;
   voteDetails?: Array<{ voterId: string; targetPlayerId: string }> | null;
   roles?: Array<{ playerId: string; isImposter: boolean; word: string }>;
   normalWord?: string;
-  imposterWord?: string;
   solo?: boolean;
   difficulty?: "EASY" | "NORMAL" | "HARD";
   humanVoteTarget?: string;
@@ -129,7 +131,6 @@ const IMPOSTER_SETTINGS: Record<string, string | number | boolean> = {
   maxPlayers: 10,
   imposters: 2,
   clueSeconds: 30,
-  discussionSeconds: 60,
   votingSeconds: 30,
   rounds: 5,
   category: "",
@@ -268,11 +269,6 @@ export function ArcadeLobby({
                   <label className="field-label">CLUE TIMER
                     <select value={String(room.settings.clueSeconds)} onChange={(event) => updateSetting("clueSeconds", Number(event.target.value))}>
                       {[15, 20, 30, 45].map((seconds) => <option key={seconds} value={seconds}>{seconds} SECONDS</option>)}
-                    </select>
-                  </label>
-                  <label className="field-label">DISCUSSION TIMER
-                    <select value={String(room.settings.discussionSeconds)} onChange={(event) => updateSetting("discussionSeconds", Number(event.target.value))}>
-                      {[30, 45, 60, 90, 120].map((seconds) => <option key={seconds} value={seconds}>{seconds} SECONDS</option>)}
                     </select>
                   </label>
                   <label className="field-label">VOTING TIMER
@@ -455,11 +451,6 @@ export function ArcadeLobby({
                     {[15, 20, 30, 45].map((seconds) => <option key={seconds} value={seconds}>{seconds} SECONDS</option>)}
                   </select>
                 </label>
-                <label className="field-label">DISCUSSION TIMER
-                  <select value={settings.discussionSeconds as number} onChange={(event) => setSettings({ ...settings, discussionSeconds: Number(event.target.value) })}>
-                    {[30, 45, 60, 90, 120].map((seconds) => <option key={seconds} value={seconds}>{seconds} SECONDS</option>)}
-                  </select>
-                </label>
                 <label className="field-label">VOTING TIMER
                   <select value={settings.votingSeconds as number} onChange={(event) => setSettings({ ...settings, votingSeconds: Number(event.target.value) })}>
                     {[15, 30, 45, 60].map((seconds) => <option key={seconds} value={seconds}>{seconds} SECONDS</option>)}
@@ -507,17 +498,18 @@ type ArcadeMatchProps = {
   onClue: (text: string) => void;
   onVote: (playerId: string) => void;
   onChat: (text: string) => void;
+  onSkipDiscussion: () => void;
   onReport: (playerId: string) => void;
   onLeave: () => void;
   onRestart: () => void;
   onBackToLobby: () => void;
 };
 
-export function ArcadeMatch({ room, state, error, onReactionMove, onTankInput, onTankShoot, onClue, onVote, onChat, onReport, onLeave, onRestart, onBackToLobby }: ArcadeMatchProps) {
+export function ArcadeMatch({ room, state, error, onReactionMove, onTankInput, onTankShoot, onClue, onVote, onChat, onSkipDiscussion, onReport, onLeave, onRestart, onBackToLobby }: ArcadeMatchProps) {
   if (!state) return <section className="content-card arcade-match"><div className="game-loading">SYNCING AUTHORITATIVE MATCH STATE…</div></section>;
   if (state.gameType === "reaction") return <ReactionMatch room={room} state={state} error={error} onMove={onReactionMove} onLeave={onLeave} />;
   if (state.gameType === "tank") return <TankMatch room={room} state={state} error={error} onInput={onTankInput} onShoot={onTankShoot} onLeave={onLeave} onRestart={onRestart} />;
-  return <ImposterMatch room={room} state={state} error={error} onClue={onClue} onVote={onVote} onChat={onChat} onReport={onReport} onLeave={onLeave} onBackToLobby={onBackToLobby} />;
+  return <ImposterMatch room={room} state={state} error={error} onClue={onClue} onVote={onVote} onChat={onChat} onSkipDiscussion={onSkipDiscussion} onReport={onReport} onLeave={onLeave} onBackToLobby={onBackToLobby} />;
 }
 
 function ReactionMatch({ room, state, error, onMove, onLeave }: {
@@ -1077,13 +1069,14 @@ function TankMatch({ room, state: incomingState, error, onInput, onShoot, onLeav
   );
 }
 
-function ImposterMatch({ room, state, error, onClue, onVote, onChat, onReport, onLeave, onBackToLobby }: {
+function ImposterMatch({ room, state, error, onClue, onVote, onChat, onSkipDiscussion, onReport, onLeave, onBackToLobby }: {
   room: ArcadeRoom;
   state: ImposterGameState;
   error: string;
   onClue: (text: string) => void;
   onVote: (playerId: string) => void;
   onChat: (text: string) => void;
+  onSkipDiscussion: () => void;
   onReport: (playerId: string) => void;
   onLeave: () => void;
   onBackToLobby: () => void;
@@ -1112,17 +1105,21 @@ function ImposterMatch({ room, state, error, onClue, onVote, onChat, onReport, o
   };
   const winnerTitle = state.winner === "normal" ? "NORMAL PLAYERS WIN" : state.winner === "imposter" ? "IMPOSTERS WIN" : null;
   const votedPlayer = state.players.find((player) => player.playerId === state.lastVotedOut);
+  const phaseStatus = state.phase === "discussion"
+    ? `DISCUSSION · ${state.discussionSkipVotes}/${state.discussionSkipRequired} SKIPS`
+    : `${state.phase.toUpperCase()} · ${remaining > 0 ? `${remaining}S` : "WAITING"}`;
   return (
     <section className="content-card arcade-match imposter-match">
       <div className="game-toolbar">
-        <div><span className="section-label">PIXEL IMPOSTER · ROUND {state.round}/{state.maxRounds}</span><span className="connection-indicator">{state.phase.toUpperCase()} · {remaining > 0 ? `${remaining}S` : "WAITING"}</span></div>
+        <div><span className="section-label">PIXEL IMPOSTER · ROUND {state.round}/{state.maxRounds}</span><span className="connection-indicator">{phaseStatus}</span></div>
         <button className="small-button" onClick={onLeave}>LEAVE MATCH</button>
       </div>
       {error && <p className="error-message" role="alert">{error}</p>}
-      {state.secretWord && state.phase !== "finished" && (
+      {state.phase !== "finished" && (state.selfIsImposter || state.secretWord) && (
         <div className={`secret-word-card ${state.selfIsImposter ? "secret-imposter" : ""}`}>
-          <span className="eyebrow">YOUR SECRET WORD · {state.category.toUpperCase()}</span><strong>{state.secretWord}</strong>
-          <small>{state.selfIsImposter ? "Blend in. Your word is close, but not the same." : "Give clues without saying the word."}</small>
+          <span className="eyebrow">{state.selfIsImposter ? "YOUR ROLE · CATEGORY CLUE" : `YOUR SECRET WORD · ${state.category.toUpperCase()}`}</span>
+          <strong>{state.selfIsImposter ? state.category : state.secretWord}</strong>
+          <small>{state.selfIsImposter ? "You are the imposter. You have no secret word; use the category to blend in." : "Give clues without saying the word."}</small>
         </div>
       )}
       <div className="imposter-layout">
@@ -1142,6 +1139,14 @@ function ImposterMatch({ room, state, error, onClue, onVote, onChat, onReport, o
           )}
           {state.phase === "discussion" && (
             <div className="imposter-chat">
+              <p className="muted">Discussion has no timer. Everyone can vote to skip to the normal vote.</p>
+              <button
+                className="secondary-button"
+                disabled={state.selfSkippedDiscussion || Boolean(me?.eliminated)}
+                onClick={onSkipDiscussion}
+              >
+                {state.selfSkippedDiscussion ? "WAITING FOR OTHER PLAYERS" : "VOTE TO SKIP DISCUSSION"}
+              </button>
               <div className="chat-log">
                 {state.chat.filter((entry) => entry.round === state.round && !muted.includes(entry.playerId)).map((entry) => (
                   <div className="chat-message" key={entry.messageId}><b>{entry.name}</b><span>{entry.text}</span>{entry.playerId !== state.selfPlayerId && <button title="Mute player" onClick={() => setMuted((current) => [...current, entry.playerId])}>MUTE</button>}</div>
@@ -1161,7 +1166,15 @@ function ImposterMatch({ room, state, error, onClue, onVote, onChat, onReport, o
           )}
           {state.phase === "results" && (
             <div className="vote-results">
-              <p>{votedPlayer ? `${votedPlayer.name} was ${state.lastVotedWasImposter ? "an IMPOSTER" : "not an imposter"}.` : "The vote was tied; nobody was eliminated."}</p>
+              {votedPlayer && state.lastVotedWasImposter ? (
+                <div className="imposter-found-effect" role="status" aria-live="polite">
+                  <span className="eyebrow">IMPOSTER FOUND</span>
+                  <strong>{votedPlayer.name}</strong>
+                  <span>WAS THE IMPOSTER</span>
+                </div>
+              ) : (
+                <p>{votedPlayer ? `${votedPlayer.name} was not an imposter.` : "The vote was tied; nobody was eliminated."}</p>
+              )}
               {state.voteCounts && Object.entries(state.voteCounts).map(([id, count]) => <div key={id}><span>{state.players.find((player) => player.playerId === id)?.name ?? "Unknown"}</span><b>{count} vote{count === 1 ? "" : "s"}</b></div>)}
               {state.voteDetails && <p className="muted">{state.voteDetails.map((vote) => `${state.players.find((player) => player.playerId === vote.voterId)?.name} → ${state.players.find((player) => player.playerId === vote.targetPlayerId)?.name}`).join(" · ")}</p>}
               {winnerTitle && <h3 className="winner-announcement">{winnerTitle}</h3>}
@@ -1170,7 +1183,7 @@ function ImposterMatch({ room, state, error, onClue, onVote, onChat, onReport, o
           {state.status === "finished" && (
             <div className="final-roles">
               <h3>{winnerTitle}</h3>
-              <p className="muted">The words and roles are now revealed.</p>
+              <p className="muted">Roles are now revealed. Imposters receive the category, not a secret word.</p>
               {state.roles?.map((role) => <div key={role.playerId}><span>{state.players.find((player) => player.playerId === role.playerId)?.name}</span><b>{role.isImposter ? "IMPOSTER" : "NORMAL"} · {role.word}</b></div>)}
               {room.hostPlayerId === state.selfPlayerId
                 ? <button className="primary-button" onClick={onBackToLobby}>RETURN TO GAME LOBBY</button>

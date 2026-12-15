@@ -238,6 +238,11 @@ io.on("connection", (socket) => {
     acknowledge(callback, arcadeRooms.castVote(socket, validPayload(payload) ? payload : {}));
   });
 
+  socket.on("arcade:imposter:skip", (payload, callback) => {
+    if (!limited(socket, "arcade:imposter:skip", 3, 2_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
+    acknowledge(callback, arcadeRooms.skipDiscussion(socket));
+  });
+
   socket.on("arcade:imposter:chat", (payload, callback) => {
     if (!limited(socket, "arcade:imposter:chat", 10, 5_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
     acknowledge(callback, arcadeRooms.sendChat(socket, validPayload(payload) ? payload : {}));

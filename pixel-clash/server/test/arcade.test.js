@@ -238,19 +238,21 @@ test("tank repeated fire requests respect cooldown and never restart the match",
   if (aiPosition) assert.deepEqual({ x: game.tanks[1].x, y: game.tanks[1].y }, aiPosition);
 });
 
-test("imposter words are assigned server-side and only each player's own word is sent", () => {
+test("imposters receive only the category and each player's role stays private", () => {
   const players = makePlayers(10);
-  const game = createImposterGame(players, { imposters: 2, rounds: 5, discussionSeconds: 60, votingSeconds: 30, anonymousVotes: true });
+  const game = createImposterGame(players, { imposters: 2, rounds: 5, votingSeconds: 30, anonymousVotes: true });
   const imposters = game.players.filter((player) => player.isImposter);
   const normals = game.players.filter((player) => !player.isImposter);
   assert.equal(imposters.length, 2);
   assert.equal(normals.length, 8);
   assert.equal(new Set(normals.map((player) => player.secretWord)).size, 1);
-  assert.equal(new Set(imposters.map((player) => player.secretWord)).size, 1);
-  assert.notEqual(normals[0].secretWord, imposters[0].secretWord);
+  assert.equal(imposters.every((player) => player.secretWord === null), true);
   for (const player of players) {
     const state = publicImposterState(game, player.playerId);
     assert.equal(state.secretWord, game.players.find((entry) => entry.playerId === player.playerId).secretWord);
+    assert.equal(state.selfIsImposter, game.players.find((entry) => entry.playerId === player.playerId).isImposter);
+    assert.equal(state.discussionSkipVotes, 0);
+    assert.equal(state.discussionSkipRequired, 10);
     assert.equal("roles" in state, false);
     assert.equal("normalWord" in state, false);
     assert.equal("imposterWord" in state, false);
@@ -259,6 +261,12 @@ test("imposter words are assigned server-side and only each player's own word is
   const eliminatedPlayer = game.players[0];
   eliminatedPlayer.eliminated = true;
   assert.equal(publicImposterState(game, eliminatedPlayer.playerId).secretWord, null);
+
+  game.phase = "finished";
+  game.winner = "normal";
+  const finishedState = publicImposterState(game, players[0].playerId);
+  assert.equal(finishedState.roles.filter((role) => role.isImposter).every((role) => role.word === "CATEGORY ONLY"), true);
+  assert.equal("imposterWord" in finishedState, false);
 
   const nextRound = advanceImposterRound({
     ...game,
@@ -269,22 +277,22 @@ test("imposter words are assigned server-side and only each player's own word is
     players: game.players.map((player) => ({ ...player, eliminated: false })),
   }, 1000);
   assert.equal(nextRound.phaseDeadline, 31_000);
+  assert.deepEqual(nextRound.discussionSkipVotesByPlayerId, {});
 });
 
-test("twelve-player Imposter matches assign two imposters and distinct team words", () => {
+test("twelve-player Imposter matches assign two imposters and no imposter word", () => {
   const game = createImposterGame(makePlayers(12), {
     imposters: 2,
     rounds: 5,
     clueSeconds: 30,
-    discussionSeconds: 60,
     votingSeconds: 30,
     anonymousVotes: true,
   });
   assert.equal(game.players.filter((player) => player.isImposter).length, 2);
   assert.equal(game.players.filter((player) => !player.isImposter).length, 10);
-  assert.equal(new Set(game.players.filter((player) => player.isImposter).map((player) => player.secretWord)).size, 1);
+  assert.equal(game.players.filter((player) => player.isImposter).every((player) => player.secretWord === null), true);
   assert.equal(new Set(game.players.filter((player) => !player.isImposter).map((player) => player.secretWord)).size, 1);
-  assert.notEqual(game.normalWord, game.imposterWord);
+  assert.equal("imposterWord" in game, false);
 });
 
 test("imposter vote ties eliminate nobody", () => {
@@ -293,7 +301,6 @@ test("imposter vote ties eliminate nobody", () => {
     imposters: 1,
     rounds: 5,
     clueSeconds: 30,
-    discussionSeconds: 60,
     votingSeconds: 30,
     anonymousVotes: true,
   });
@@ -321,7 +328,7 @@ test("imposter room runs clue, chat, hidden voting, elimination, and winner reso
     name: "Player 0",
     settings: { maxPlayers: 4, imposters: 1, rounds: 3 },
   }).ok, true);
-  assert.equal(manager.updateSettings(sockets[0], { discussionSeconds: 45 }).ok, true);
+  assert.equal("discussionSeconds" in manager.rooms.get("PI-12345").settings, false);
   for (let index = 1; index < sockets.length; index += 1) {
     assert.equal(manager.join(sockets[index], {
       token: `imposter-player-token-${String(index).padStart(2, "0")}`,
@@ -343,13 +350,24 @@ test("imposter room runs clue, chat, hidden voting, elimination, and winner reso
     assert.equal(manager.submitClue(io.sockets.sockets.get(cluePlayer.socketId), { text: "A useful clue" }).ok, true);
   }
   assert.equal(room.game.phase, "discussion");
+  assert.equal(room.game.phaseDeadline, 0);
+  now += 120_000;
+  manager.tick();
+  assert.equal(room.game.phase, "discussion");
   assert.equal(manager.sendChat(sockets[0], { text: "<script>alert(1)</script>" }).ok, true);
   assert.equal(room.game.chat[0].text, "<script>alert(1)</script>");
   assert.equal(manager.sendChat(sockets[0], { text: "shit happens" }).ok, true);
   assert.equal(room.game.chat[1].text, "**** happens");
 
-  room.game.phase = "voting";
-  room.game.votes = {};
+  for (const socket of sockets.slice(0, -1)) {
+    assert.equal(manager.skipDiscussion(socket).ok, true);
+  }
+  assert.equal(room.game.phase, "discussion");
+  assert.equal(publicImposterState(room.game, room.players[0].playerId).discussionSkipVotes, 3);
+  assert.equal(manager.skipDiscussion(sockets[0]).ok, false);
+  assert.equal(manager.skipDiscussion(sockets[sockets.length - 1]).ok, true);
+  assert.equal(room.game.phase, "voting");
+
   for (const socket of sockets) {
     const player = room.players.find((entry) => entry.socketId === socket.id);
     const target = player.playerId === roleOwner.playerId

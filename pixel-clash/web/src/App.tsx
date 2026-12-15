@@ -441,7 +441,15 @@ function App() {
         if (current.phase === "clues") {
           const cluePlayer = current.players.find((player) => player.playerId === current.clueTurnPlayerId);
           if (!cluePlayer) {
-            return { ...current, phase: "discussion", phaseDeadline: now + 60000, revision: current.revision + 1 };
+            return {
+              ...current,
+              phase: "discussion",
+              phaseDeadline: 0,
+              discussionSkipVotes: 0,
+              discussionSkipRequired: current.players.filter((player) => !player.eliminated).length,
+              selfSkippedDiscussion: false,
+              revision: current.revision + 1,
+            };
           }
           if (cluePlayer.isAI) {
             const word = current.roles?.find((role) => role.playerId === cluePlayer.playerId)?.word ?? current.secretWord ?? "mystery";
@@ -460,21 +468,13 @@ function App() {
               clues: [...current.clues, { playerId: cluePlayer.playerId, name: cluePlayer.name, text, round: current.round }],
               clueTurnPlayerId: next?.playerId ?? null,
               phase: next ? "clues" : "discussion",
-              phaseDeadline: next ? now + 30000 : now + 60000,
+              phaseDeadline: next ? now + 30000 : 0,
+              discussionSkipVotes: next ? current.discussionSkipVotes : 0,
+              discussionSkipRequired: current.players.filter((player) => !player.eliminated).length,
+              selfSkippedDiscussion: next ? current.selfSkippedDiscussion : false,
               revision: current.revision + 1,
             };
           }
-        }
-        if (current.phase === "discussion" && now >= current.phaseDeadline) {
-          const aiMessages = current.players.filter((player) => player.isAI && !player.eliminated).slice(0, 3).map((player, index) => ({
-            messageId: `ai-${now}-${index}`,
-            playerId: player.playerId,
-            name: player.name,
-            text: ["That clue feels too generic.", "I am unsure about the first description.", "Someone may be hiding their true word.", "We should compare every clue."][Math.floor(Math.random() * 4)],
-            createdAt: now,
-            round: current.round,
-          }));
-          return { ...current, chat: [...current.chat, ...aiMessages], phase: "voting", phaseDeadline: now + 45000, revision: current.revision + 1 };
         }
         if (current.phase === "discussion" && current.chat.length < 6) {
           const ai = current.players.find((player) => player.isAI && !player.eliminated);
@@ -889,13 +889,10 @@ function App() {
         hasClue: false,
         isAI: entry.isAI,
         isImposter: index < imposters,
-        secretWord: "",
+        secretWord: index < imposters ? null : "APPLE",
       }));
       const normalWord = "APPLE";
-      const imposterWord = "PEAR";
-      for (let index = 0; index < players.length; index += 1) {
-        players[index].secretWord = players[index].isImposter ? imposterWord : normalWord;
-      }
+      const activePlayers = players.filter((player) => !player.eliminated).length;
       setArcadeRoom(syntheticRoom);
       setArcadePlayerId(humanId);
       setArcadeState({
@@ -908,6 +905,9 @@ function App() {
         players,
         clues: [],
         chat: [],
+        discussionSkipVotes: 0,
+        discussionSkipRequired: activePlayers,
+        selfSkippedDiscussion: false,
         clueTurnPlayerId: null,
         phaseDeadline: Date.now() + 5000,
         lastVotedOut: null,
@@ -920,7 +920,11 @@ function App() {
         voted: false,
         solo: true,
         difficulty,
-        roles: players.map((player) => ({ playerId: player.playerId, isImposter: player.isImposter, word: player.secretWord })),
+        roles: players.map((player) => ({
+          playerId: player.playerId,
+          isImposter: player.isImposter,
+          word: player.isImposter ? "CATEGORY ONLY" : normalWord,
+        })),
       });
     }
     setSoloArcade(true);
@@ -1291,7 +1295,7 @@ function App() {
                   </button>
                 </div>
               </div>
-              {gameDetails === "imposter" && <div className="game-card-details">Receive private secret words, give clues, discuss in real time, and vote. The server hides roles and words until the final reveal.</div>}
+              {gameDetails === "imposter" && <div className="game-card-details">Normal players receive a secret word; imposters receive only its category. Give clues, discuss without a timer, and vote unanimously to skip into the normal vote.</div>}
             </article>
           </div>
         </section>
@@ -1390,7 +1394,10 @@ function App() {
                   clues: [...current.clues, { playerId: player.playerId, name: player.name, text, round: current.round }],
                   clueTurnPlayerId: next?.playerId ?? null,
                   phase: next ? "clues" : "discussion",
-                  phaseDeadline: next ? Date.now() + 30000 : Date.now() + 60000,
+                  phaseDeadline: next ? Date.now() + 30000 : 0,
+                  discussionSkipVotes: next ? current.discussionSkipVotes : 0,
+                  discussionSkipRequired: current.players.filter((entry) => !entry.eliminated).length,
+                  selfSkippedDiscussion: next ? current.selfSkippedDiscussion : false,
                   revision: current.revision + 1,
                 };
               });
@@ -1415,6 +1422,20 @@ function App() {
               return;
             }
             sendArcadeAction("arcade:imposter:chat", { text });
+          }}
+          onSkipDiscussion={() => {
+            if (soloArcade) {
+              setArcadeState((current) => current?.gameType === "imposter" && current.phase === "discussion" ? {
+                ...current,
+                phase: "voting",
+                phaseDeadline: Date.now() + 45000,
+                discussionSkipVotes: current.players.filter((player) => !player.eliminated).length,
+                selfSkippedDiscussion: true,
+                revision: current.revision + 1,
+              } : current);
+              return;
+            }
+            sendArcadeAction("arcade:imposter:skip");
           }}
           onReport={(targetPlayerId) => sendArcadeAction("arcade:imposter:report", { targetPlayerId, reason: "In-game report" })}
           onLeave={closeArcadeRoom}

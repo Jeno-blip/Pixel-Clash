@@ -589,7 +589,6 @@ export function createImposterGame(players, settings, recentPairIds = [], now = 
   const imposterIds = new Set(shuffledPlayers.slice(0, imposterCount));
   const swappedWords = randomInt(2) === 1;
   const normalWord = pair.words[swappedWords ? 1 : 0];
-  const imposterWord = pair.words[swappedWords ? 0 : 1];
   const clueOrder = secureShuffle(players.map((player) => player.playerId));
   return {
     status: "playing",
@@ -597,20 +596,18 @@ export function createImposterGame(players, settings, recentPairIds = [], now = 
     phase: "reveal",
     round: 1,
     maxRounds: settings.rounds,
-    discussionSeconds: settings.discussionSeconds,
     clueSeconds: settings.clueSeconds ?? 30,
     votingSeconds: settings.votingSeconds,
     anonymousVotes: settings.anonymousVotes,
     category: pair.category,
     normalWord,
-    imposterWord,
     pairId: pair.words.join("|"),
     players: players.map((player) => ({
       playerId: player.playerId,
       name: player.name,
       connected: player.connected,
       isImposter: imposterIds.has(player.playerId),
-      secretWord: imposterIds.has(player.playerId) ? imposterWord : normalWord,
+      secretWord: imposterIds.has(player.playerId) ? null : normalWord,
       eliminated: false,
       clues: [],
     })),
@@ -619,6 +616,7 @@ export function createImposterGame(players, settings, recentPairIds = [], now = 
     clues: [],
     chat: [],
     votes: {},
+    discussionSkipVotesByPlayerId: {},
     phaseDeadline: now + 15_000,
     lastVotedOut: null,
     lastVotedWasImposter: null,
@@ -648,7 +646,8 @@ export function submitImposterClue(game, playerId, rawText, now = Date.now()) {
   });
   if (!remaining) {
     next.phase = "discussion";
-    next.phaseDeadline = now + next.discussionSeconds * 1000;
+    next.phaseDeadline = 0;
+    next.discussionSkipVotesByPlayerId = {};
     next.clueIndex = next.clueOrder.length;
   } else {
     while (next.clueIndex < next.clueOrder.length) {
@@ -668,9 +667,27 @@ export function beginImposterVoting(game, now = Date.now()) {
     ...game,
     phase: "voting",
     votes: {},
+    discussionSkipVotesByPlayerId: {},
     phaseDeadline: now + game.votingSeconds * 1000,
     revision: game.revision + 1,
     eligibleVoters: active.map((player) => player.playerId),
+  };
+}
+
+export function castImposterDiscussionSkip(game, playerId) {
+  if (game.phase !== "discussion") return { ok: false, error: "Discussion is not open." };
+  const player = game.players.find((entry) => entry.playerId === playerId);
+  if (!player || player.eliminated || !player.connected) return { ok: false, error: "You are not an active player." };
+  if (Object.prototype.hasOwnProperty.call(game.discussionSkipVotesByPlayerId ?? {}, playerId)) {
+    return { ok: false, error: "You have already voted to skip discussion." };
+  }
+  return {
+    ok: true,
+    game: {
+      ...game,
+      discussionSkipVotesByPlayerId: { ...game.discussionSkipVotesByPlayerId, [playerId]: true },
+      revision: game.revision + 1,
+    },
   };
 }
 
@@ -706,6 +723,7 @@ export function resolveImposterVote(game, now = Date.now()) {
     players,
     phase: "results",
     votes: {},
+    discussionSkipVotesByPlayerId: {},
     voteCounts,
     voteDetails,
     lastVotedOut: eliminatedId,
@@ -736,6 +754,7 @@ export function advanceImposterRound(game, now = Date.now()) {
     clueIndex: 0,
     clues: [...game.clues],
     votes: {},
+    discussionSkipVotesByPlayerId: {},
     voteCounts: undefined,
     voteDetails: undefined,
     lastVotedOut: null,
@@ -772,8 +791,14 @@ export function publicImposterState(game, requestingPlayerId) {
     revision: game.revision,
     secretWord: self && !self.eliminated ? self.secretWord : null,
     selfPlayerId: requestingPlayerId,
-    selfIsImposter: isFinished ? self?.isImposter ?? null : null,
+    selfIsImposter: self?.isImposter ?? null,
     voted: self ? Object.prototype.hasOwnProperty.call(game.votes, requestingPlayerId) : false,
+    discussionSkipVotes: Object.keys(game.discussionSkipVotesByPlayerId ?? {}).filter((playerId) => {
+      const player = game.players.find((entry) => entry.playerId === playerId);
+      return player && !player.eliminated && player.connected;
+    }).length,
+    discussionSkipRequired: game.players.filter((player) => !player.eliminated && player.connected).length,
+    selfSkippedDiscussion: Boolean(game.discussionSkipVotesByPlayerId?.[requestingPlayerId]),
   };
   if (game.phase === "results" || isFinished) {
     state.voteCounts = game.voteCounts ?? {};
@@ -783,10 +808,9 @@ export function publicImposterState(game, requestingPlayerId) {
     state.roles = game.players.map((player) => ({
       playerId: player.playerId,
       isImposter: player.isImposter,
-      word: player.secretWord,
+      word: player.isImposter ? "CATEGORY ONLY" : player.secretWord,
     }));
     state.normalWord = game.normalWord;
-    state.imposterWord = game.imposterWord;
   }
   return state;
 }

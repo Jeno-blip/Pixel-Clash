@@ -4,6 +4,7 @@ import {
   advanceReactionTurn,
   applyReactionMove,
   beginImposterVoting,
+  castImposterDiscussionSkip,
   castImposterVote,
   createImposterGame,
   createReactionGame,
@@ -70,7 +71,6 @@ function normalizeSettings(gameType, settings = {}) {
     maxPlayers,
     imposters: Number.isInteger(settings.imposters) ? Math.max(1, Math.min(maxImposters, settings.imposters)) : maxImposters,
     clueSeconds: [15, 20, 30, 45].includes(settings.clueSeconds) ? settings.clueSeconds : 30,
-    discussionSeconds: [30, 45, 60, 90, 120].includes(settings.discussionSeconds) ? settings.discussionSeconds : 60,
     votingSeconds: [15, 30, 45, 60].includes(settings.votingSeconds) ? settings.votingSeconds : 30,
     rounds: Number.isInteger(settings.rounds) ? Math.max(2, Math.min(10, settings.rounds)) : 5,
     category: WORD_CATEGORIES_SET.has(settings.category) ? settings.category : "",
@@ -293,14 +293,23 @@ export class ArcadeRoomManager {
     return { ok: true, revision: room.game.revision };
   }
 
+  skipDiscussion(socket) {
+    const { room, player } = this.getPlayer(socket.id);
+    if (!room || room.gameType !== "imposter" || room.status !== "playing") return { ok: false, error: "No active Pixel Imposter match." };
+    const result = castImposterDiscussionSkip(room.game, player?.playerId);
+    if (!result.ok) return result;
+    room.game = result.game;
+    if (this.allActiveImposterDiscussionSkipsIn(room.game)) {
+      room.game = beginImposterVoting(room.game, this.now());
+    }
+    this.broadcastState(room);
+    return { ok: true, revision: room.game.revision };
+  }
+
   sendChat(socket, { text } = {}) {
     const { room, player } = this.getPlayer(socket.id);
     if (!room || room.gameType !== "imposter" || room.status !== "playing" || room.game.phase !== "discussion") {
       return { ok: false, error: "Chat is only available during discussion." };
-    }
-    if (room.game.phaseDeadline <= this.now()) {
-      this.tick();
-      return { ok: false, error: "Discussion has ended." };
     }
     if (player.eliminated) return { ok: false, error: "Spectators cannot send messages to active players." };
     const currentTime = this.now();
@@ -359,6 +368,7 @@ export class ArcadeRoomManager {
         statePlayer.connected = false;
         statePlayer.eliminated = true;
       }
+      delete room.game.discussionSkipVotesByPlayerId?.[player.playerId];
       if (room.gameType === "reaction") {
         const remaining = room.game.players.filter((entry) => !entry.eliminated);
         room.game.firstPlacementComplete ||= remaining.every((entry) => entry.hasPlaced);
@@ -400,6 +410,8 @@ export class ArcadeRoomManager {
           room.game.phaseDeadline = this.now();
         } else if (room.game.phase === "voting" && this.allActiveImposterVotesIn(room.game)) {
           room.game = resolveImposterVote(room.game, this.now());
+        } else if (room.game.phase === "discussion" && this.allActiveImposterDiscussionSkipsIn(room.game)) {
+          room.game = beginImposterVoting(room.game, this.now());
         }
       }
       this.syncEliminated(room);
@@ -423,10 +435,17 @@ export class ArcadeRoomManager {
     player.socketId = socket.id;
     player.connected = true;
     player.disconnectedAt = 0;
+    if (room.gameType === "imposter" && room.game) {
+      const statePlayer = room.game.players.find((entry) => entry.playerId === player.playerId);
+      if (statePlayer) statePlayer.connected = true;
+    }
     this.attach(socket, room);
     socket.emit("arcade:resumed", { roomCode: room.code, gameType: room.gameType, playerId: player.playerId });
     this.broadcastRoom(room);
-    if (room.game) this.sendStateToPlayer(room, player);
+    if (room.game) {
+      if (room.gameType === "imposter") this.broadcastState(room);
+      else this.sendStateToPlayer(room, player);
+    }
     return { roomCode: room.code };
   }
 
@@ -454,9 +473,13 @@ export class ArcadeRoomManager {
       if (tank) tank.input.forward = 0;
     }
     if (room.gameType === "imposter" && room.game) {
-      room.game.players.find((entry) => entry.playerId === player.playerId).connected = false;
+      const statePlayer = room.game.players.find((entry) => entry.playerId === player.playerId);
+      if (statePlayer) statePlayer.connected = false;
+      delete room.game.discussionSkipVotesByPlayerId?.[player.playerId];
       if (room.game.phase === "clues" && room.game.clueOrder[room.game.clueIndex] === player.playerId) {
         room.game.phaseDeadline = Math.min(room.game.phaseDeadline, this.now() + 1_000);
+      } else if (room.game.phase === "discussion" && this.allActiveImposterDiscussionSkipsIn(room.game)) {
+        room.game = beginImposterVoting(room.game, this.now());
       }
     }
     this.broadcastRoom(room);
@@ -544,17 +567,19 @@ export class ArcadeRoomManager {
             }
             if (game.clueIndex >= game.clueOrder.length) {
               game.phase = "discussion";
-              game.phaseDeadline = now + game.discussionSeconds * 1000;
+              game.phaseDeadline = 0;
+              game.discussionSkipVotesByPlayerId = {};
             } else {
               game.phaseDeadline = now + game.clueSeconds * 1000;
             }
           } else {
             game.phase = "discussion";
-            game.phaseDeadline = now + game.discussionSeconds * 1000;
+            game.phaseDeadline = 0;
+            game.discussionSkipVotesByPlayerId = {};
           }
           game.revision += 1;
           changed = true;
-        } else if (game.phase === "discussion" && game.phaseDeadline <= now) {
+        } else if (game.phase === "discussion" && this.allActiveImposterDiscussionSkipsIn(game)) {
           room.game = beginImposterVoting(game, now);
           changed = true;
         } else if (game.phase === "voting" && game.phaseDeadline <= now) {
@@ -571,7 +596,10 @@ export class ArcadeRoomManager {
           changed = true;
         }
         if (game.phase === "clues" && game.clueIndex >= game.clueOrder.length) {
-          room.game = beginImposterVoting(game, now);
+          game.phase = "discussion";
+          game.phaseDeadline = 0;
+          game.discussionSkipVotesByPlayerId = {};
+          game.revision += 1;
           changed = true;
         }
         if (game.phase === "voting" && this.allActiveImposterVotesIn(game)) {
@@ -679,6 +707,12 @@ export class ArcadeRoomManager {
   allActiveImposterVotesIn(game) {
     const active = game.players.filter((player) => !player.eliminated && player.connected);
     return active.length > 0 && active.every((player) => Object.prototype.hasOwnProperty.call(game.votes, player.playerId));
+  }
+
+  allActiveImposterDiscussionSkipsIn(game) {
+    const active = game.players.filter((player) => !player.eliminated && player.connected);
+    return active.length > 0 && active.every((player) =>
+      Object.prototype.hasOwnProperty.call(game.discussionSkipVotesByPlayerId ?? {}, player.playerId));
   }
 
   maybeResolveVote(room) {
