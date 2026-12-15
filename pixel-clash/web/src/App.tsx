@@ -551,7 +551,18 @@ function App() {
     let previousRoom: Room | null = null;
     let resumeTimer: number | undefined;
     let arcadeResumeTimer: number | undefined;
+    let hasConnected = false;
+    let reconnectionAttempts = 0;
+    const onReconnectAttempt = () => {
+      reconnectionAttempts += 1;
+    };
+    newSocket.io.on("reconnect_attempt", onReconnectAttempt);
     newSocket.on("connect", () => {
+      if (hasConnected && reconnectionAttempts > 0) {
+        newSocket.emit("performance:reconnect-attempts", { count: reconnectionAttempts });
+      }
+      hasConnected = true;
+      reconnectionAttempts = 0;
       setConnected(true);
       setConnectionError("");
       if (localStorage.getItem(ROOM_KEY)) {
@@ -666,6 +677,7 @@ function App() {
     return () => {
       window.clearTimeout(resumeTimer);
       window.clearTimeout(arcadeResumeTimer);
+      newSocket.io.off("reconnect_attempt", onReconnectAttempt);
       newSocket.removeAllListeners();
       newSocket.disconnect();
       if (socketRef.current === newSocket) socketRef.current = null;

@@ -113,10 +113,11 @@ function makePlayer(socket, token, characterId, seat, cosmetics, name, team) {
 }
 
 export class RoomManager {
-  constructor(io, { now = Date.now, codeGenerator = () => `PX-${randomInt(10000, 100000)}` } = {}) {
+  constructor(io, { now = Date.now, codeGenerator = () => `PX-${randomInt(10000, 100000)}`, metrics } = {}) {
     this.io = io;
     this.now = now;
     this.codeGenerator = codeGenerator;
+    this.metrics = metrics;
     this.rooms = new Map();
     this.socketRooms = new Map();
     this.quickMatchRoom = null;
@@ -348,7 +349,7 @@ export class RoomManager {
     }
     socket.emit("room:resumed", { roomCode: room.code, seat: player.seat });
     this.broadcastRoom(room);
-    if (room.match) socket.emit("match:state", room.match);
+    if (room.match) this.emitMatchState(room);
     return { roomCode: room.code };
   }
 
@@ -429,7 +430,7 @@ export class RoomManager {
         });
         room.lastTickAt = now;
         this.broadcastRoom(room);
-        this.io.to(room.code).emit("match:state", room.match);
+        this.emitMatchState(room);
       } else if (room.status === "fight") {
         const dt = Math.min(0.1, Math.max(0, (now - room.lastTickAt) / 1000));
         room.lastTickAt = now;
@@ -451,13 +452,13 @@ export class RoomManager {
         if (room.match.status !== "fight") room.simulationAccumulator = 0;
         if (now - room.lastBroadcastAt >= 33) {
           room.lastBroadcastAt = now;
-          this.io.to(room.code).emit("match:state", room.match);
+          this.emitMatchState(room);
         }
         if (room.match.status === "finished") {
           room.status = "finished";
           room.expiresAt = now + 10 * 60_000;
           this.broadcastRoom(room);
-          this.io.to(room.code).emit("match:state", room.match);
+          this.emitMatchState(room);
         }
       }
     }
@@ -495,6 +496,11 @@ export class RoomManager {
 
   broadcastRoom(room) {
     this.io.to(room.code).emit("room:update", this.snapshot(room));
+  }
+
+  emitMatchState(room) {
+    this.metrics?.recordSnapshot(room.match, room.players.filter((player) => player.connected).length);
+    this.io.to(room.code).emit("match:state", room.match);
   }
 
   attach(socket, room) {

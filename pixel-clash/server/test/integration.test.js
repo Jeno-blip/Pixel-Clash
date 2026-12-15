@@ -100,7 +100,7 @@ test("two independent Socket.IO clients create a room and receive the same attac
   const url = `http://127.0.0.1:${port}`;
   const server = spawn(process.execPath, [fileURLToPath(new URL("../src/index.js", import.meta.url))], {
     cwd: process.cwd(),
-    env: { ...process.env, PORT: String(port), ALLOWED_ORIGINS: "http://localhost:5173" },
+    env: { ...process.env, NODE_ENV: "test", PORT: String(port), ALLOWED_ORIGINS: "http://localhost:5173" },
     stdio: "ignore",
   });
 
@@ -109,7 +109,7 @@ test("two independent Socket.IO clients create a room and receive the same attac
     const url = `http://127.0.0.1:${port}`;
     const server = spawn(process.execPath, [fileURLToPath(new URL("../src/index.js", import.meta.url))], {
       cwd: process.cwd(),
-      env: { ...process.env, PORT: String(port), ALLOWED_ORIGINS: "http://localhost:5173" },
+      env: { ...process.env, NODE_ENV: "test", PORT: String(port), ALLOWED_ORIGINS: "http://localhost:5173" },
       stdio: "ignore",
     });
     const sockets = [];
@@ -220,6 +220,12 @@ test("two independent Socket.IO clients create a room and receive the same attac
     name: "Player Two",
   });
   assert.equal(joined.ok, true);
+  first.emit("performance:rtt", { rttMs: 42 });
+  const performanceResponse = await request(first, "performance:stats");
+  assert.equal(performanceResponse.ok, true);
+  assert.equal(performanceResponse.stats.connectedPlayers, 2);
+  assert.equal(performanceResponse.stats.activeRooms, 1);
+  assert.equal(performanceResponse.stats.averageRttMs, 42);
   assert.equal((await request(first, "room:ready", { ready: true })).ok, true);
 
   const firstFight = waitForMatch(first, (state) => state.status === "fight");

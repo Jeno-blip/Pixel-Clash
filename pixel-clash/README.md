@@ -120,6 +120,44 @@ npm test
 npm run build
 ```
 
+## Multiplayer performance diagnostics
+
+In Vite development mode, the online Pixel Clash screen shows a lightweight
+performance overlay with Phaser FPS/frame timing, sampled RTT, connected player
+count, server tick average/P95, snapshot rates and sizes, estimated snapshot
+traffic, CPU, and connection status. The server collects tick, event, snapshot,
+CPU, memory, disconnect, reconnection, and client-reported RTT metrics. Snapshot
+payload sizes are sampled once per ten emitted/received snapshots to limit
+serialization overhead. RTT and tick percentiles use bounded recent samples.
+The existing F3 panel remains available for additional local diagnostics.
+
+The Socket.IO performance-stats event is available only when the server is not
+running with `NODE_ENV=production`. Render is explicitly configured for
+production, so the development overlay and remote stats event do not expose
+server resource information there. Production monitoring is therefore not
+available from this implementation.
+
+For an authorized local load test, start the development server and run:
+
+```powershell
+npm run load-test -- --players 5 --duration 30 --url http://localhost:3001
+```
+
+The utility supports 2, 5, 10, or 20 simulated players and 5-600 seconds. It
+creates actual rooms, starts matches, sends movement inputs, and reports RTT,
+snapshot throughput/size, tick duration, CPU, memory, and disconnects. It does
+not run automatically. Remote targets are rejected unless their exact origin
+is explicitly listed in `LOAD_TEST_ALLOWED_ORIGINS`, for example:
+
+```powershell
+$env:LOAD_TEST_ALLOWED_ORIGINS = "https://your-authorized-staging-server.onrender.com"
+npm run load-test -- --players 10 --duration 30 --url https://your-authorized-staging-server.onrender.com
+```
+
+Only list environments for which you have permission to generate load. The
+server must allow development metrics; Render's production configuration
+intentionally does not. Do not point load tests at production.
+
 ## Deploy online multiplayer
 
 1. Push this project to a Git repository.

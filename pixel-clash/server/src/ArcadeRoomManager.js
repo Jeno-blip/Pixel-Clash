@@ -87,10 +87,11 @@ function safeRoomName(value, gameType) {
 }
 
 export class ArcadeRoomManager {
-  constructor(io, { now = Date.now, codeGenerator } = {}) {
+  constructor(io, { now = Date.now, codeGenerator, metrics } = {}) {
     this.io = io;
     this.now = now;
     this.codeGenerator = codeGenerator ?? ((gameType) => `${gameType === "reaction" ? "PR" : gameType === "tank" ? "TK" : "PI"}-${randomInt(10000, 100000)}`);
+    this.metrics = metrics;
     this.rooms = new Map();
     this.socketRooms = new Map();
     this.chatRate = new Map();
@@ -649,6 +650,7 @@ export class ArcadeRoomManager {
     const state = room.gameType === "imposter"
       ? publicImposterState(room.game, player.playerId)
       : { ...room.game, selfPlayerId: player.playerId };
+    this.metrics?.recordSnapshot(state);
     socket.emit("arcade:state", state);
   }
 

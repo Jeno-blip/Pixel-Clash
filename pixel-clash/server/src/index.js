@@ -1,8 +1,10 @@
 import express from "express";
 import { createServer } from "node:http";
 import { Server } from "socket.io";
+import { performance } from "node:perf_hooks";
 import { RoomManager } from "./RoomManager.js";
 import { ArcadeRoomManager } from "./ArcadeRoomManager.js";
+import { PerformanceMonitor } from "./PerformanceMonitor.js";
 
 const port = Number(process.env.PORT ?? 3001);
 const configuredOrigins = (process.env.ALLOWED_ORIGINS ?? "")
@@ -46,8 +48,10 @@ const io = new Server(httpServer, {
   pingInterval: 10_000,
   pingTimeout: 8_000,
 });
-const rooms = new RoomManager(io);
-const arcadeRooms = new ArcadeRoomManager(io);
+const performanceMonitor = new PerformanceMonitor();
+const performanceMonitoringEnabled = process.env.NODE_ENV !== "production";
+const rooms = new RoomManager(io, { metrics: performanceMonitor });
+const arcadeRooms = new ArcadeRoomManager(io, { metrics: performanceMonitor });
 
 function validPayload(value) {
   return value && typeof value === "object" && !Array.isArray(value);
@@ -79,11 +83,38 @@ function arcadeRoomConflict(socket, payload) {
 }
 
 io.on("connection", (socket) => {
+  socket.onAny(() => performanceMonitor.recordSocketEvent());
   const token = socket.handshake.auth?.playerToken;
   if (typeof token === "string") {
-    rooms.resume(socket, token);
-    arcadeRooms.resume(socket, token);
+    const resumedRoom = rooms.resume(socket, token) || arcadeRooms.resume(socket, token);
+    if (resumedRoom) performanceMonitor.recordSuccessfulReconnection();
   }
+
+  socket.on("performance:stats", (payload, callback) => {
+    const respond = typeof payload === "function" ? payload : callback;
+    if (!performanceMonitoringEnabled || !limited(socket, "performance:stats", 2, 1_000)) {
+      return acknowledge(respond, { ok: false });
+    }
+    const connectedPlayers = [...rooms.rooms.values(), ...arcadeRooms.rooms.values()]
+      .reduce((count, room) => count + room.players.filter((player) => player.connected).length, 0);
+    acknowledge(respond, {
+      ok: true,
+      stats: performanceMonitor.getSnapshot({
+        connectedPlayers,
+        activeRooms: rooms.rooms.size + arcadeRooms.rooms.size,
+      }),
+    });
+  });
+
+  socket.on("performance:rtt", (payload) => {
+    if (!performanceMonitoringEnabled || !limited(socket, "performance:rtt", 2, 1_000)) return;
+    performanceMonitor.recordRtt(payload?.rttMs);
+  });
+
+  socket.on("performance:reconnect-attempts", (payload) => {
+    if (!performanceMonitoringEnabled || !limited(socket, "performance:reconnect-attempts", 1, 5_000)) return;
+    performanceMonitor.recordReconnectionAttempts(payload?.count);
+  });
 
   socket.on("room:create", (payload, callback) => {
     if (!limited(socket, "room:create", 3, 10_000)) return acknowledge(callback, { ok: false, error: "Please wait before creating another room." });
@@ -222,14 +253,20 @@ io.on("connection", (socket) => {
   });
 
   socket.on("disconnect", () => {
+    performanceMonitor.recordDisconnect();
     rooms.disconnect(socket);
     arcadeRooms.disconnect(socket);
   });
 });
 
 const tickTimer = setInterval(() => {
-  rooms.tick();
-  arcadeRooms.tick();
+  const startedAt = performance.now();
+  try {
+    rooms.tick();
+    arcadeRooms.tick();
+  } finally {
+    performanceMonitor.recordTick(performance.now() - startedAt);
+  }
 }, 1000 / 30);
 tickTimer.unref();
 

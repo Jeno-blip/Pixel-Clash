@@ -52,7 +52,116 @@ type SceneOptions = {
   onResult?: (winner: number | null) => void;
 };
 
+type ServerPerformanceSnapshot = {
+  tickAverageMs: number;
+  tickP95Ms: number;
+  cpuPercent: number;
+  memoryBytes: number;
+  connectedPlayers: number;
+  snapshotsPerSecond: number;
+  snapshotAverageBytes: number;
+  snapshotMaxBytes: number;
+  averageRttMs: number;
+  p95RttMs: number;
+};
+
 const FIXED_STEP = 1 / 60;
+const CURVE_POINTS = 24;
+type UnitPoint = readonly [number, number];
+
+function createCirclePoints(count: number): UnitPoint[] {
+  return Array.from({ length: count }, (_, index) => {
+    const angle = index * Math.PI * 2 / count;
+    return [Math.cos(angle), Math.sin(angle)];
+  });
+}
+
+const CIRCLE_POINTS = {
+  small: createCirclePoints(12),
+  medium: createCirclePoints(16),
+  large: createCirclePoints(CURVE_POINTS),
+};
+const ROUNDED_RECT_POINTS: readonly (readonly UnitPoint[])[] = [
+  [[0, -1], [0.382683432, -0.923879533], [0.707106781, -0.707106781], [0.923879533, -0.382683432], [1, 0]],
+  [[1, 0], [0.923879533, 0.382683432], [0.707106781, 0.707106781], [0.382683432, 0.923879533], [0, 1]],
+  [[0, 1], [-0.382683432, 0.923879533], [-0.707106781, 0.707106781], [-0.923879533, 0.382683432], [-1, 0]],
+  [[-1, 0], [-0.923879533, -0.382683432], [-0.707106781, -0.707106781], [-0.382683432, -0.923879533], [0, -1]],
+];
+
+function fillPolygonEllipse(
+  graphics: Phaser.GameObjects.Graphics,
+  x: number,
+  y: number,
+  radiusX: number,
+  radiusY: number,
+  points: readonly UnitPoint[],
+) {
+  const firstPoint = points[0];
+  graphics.beginPath().moveTo(x + firstPoint[0] * radiusX, y + firstPoint[1] * radiusY);
+  for (let index = 1; index < points.length; index += 1) {
+    const point = points[index];
+    graphics.lineTo(x + point[0] * radiusX, y + point[1] * radiusY);
+  }
+  graphics.closePath().fillPath();
+}
+
+function fillCircle(graphics: Phaser.GameObjects.Graphics, x: number, y: number, radius: number) {
+  const points = radius <= 4 ? CIRCLE_POINTS.small : radius <= 10 ? CIRCLE_POINTS.medium : CIRCLE_POINTS.large;
+  fillPolygonEllipse(graphics, x, y, radius, radius, points);
+}
+
+function fillEllipse(graphics: Phaser.GameObjects.Graphics, x: number, y: number, width: number, height: number) {
+  fillPolygonEllipse(graphics, x, y, width / 2, height / 2, CIRCLE_POINTS.large);
+}
+
+function drawRoundedRectangle(
+  graphics: Phaser.GameObjects.Graphics,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+  stroke = false,
+) {
+  const cornerRadius = Math.max(0, Math.min(radius, width / 2, height / 2));
+  if (cornerRadius === 0) {
+    if (stroke) graphics.strokeRect(x, y, width, height);
+    else graphics.fillRect(x, y, width, height);
+    return;
+  }
+
+  graphics.beginPath().moveTo(x + cornerRadius, y).lineTo(x + width - cornerRadius, y);
+  for (let corner = 0; corner < 4; corner += 1) {
+    let centerX: number;
+    let centerY: number;
+    let points: readonly UnitPoint[];
+    if (corner === 0) {
+      centerX = x + width - cornerRadius;
+      centerY = y + cornerRadius;
+      points = ROUNDED_RECT_POINTS[0];
+    } else if (corner === 1) {
+      centerX = x + width - cornerRadius;
+      centerY = y + height - cornerRadius;
+      points = ROUNDED_RECT_POINTS[1];
+    } else if (corner === 2) {
+      centerX = x + cornerRadius;
+      centerY = y + height - cornerRadius;
+      points = ROUNDED_RECT_POINTS[2];
+    } else {
+      centerX = x + cornerRadius;
+      centerY = y + cornerRadius;
+      points = ROUNDED_RECT_POINTS[3];
+    }
+
+    for (const point of points) {
+      graphics.lineTo(centerX + point[0] * cornerRadius, centerY + point[1] * cornerRadius);
+    }
+  }
+  graphics.closePath();
+  if (stroke) graphics.strokePath();
+  else graphics.fillPath();
+}
+
 export class PixelClashScene extends Phaser.Scene {
   private readonly options: SceneOptions;
   private graphics!: Phaser.GameObjects.Graphics;
@@ -65,6 +174,7 @@ export class PixelClashScene extends Phaser.Scene {
   private timerText!: Phaser.GameObjects.Text;
   private scoreText!: Phaser.GameObjects.Text;
   private debugText!: Phaser.GameObjects.Text;
+  private performanceText!: Phaser.GameObjects.Text;
   private cameraTarget!: Phaser.GameObjects.Zone;
   private cinematicTint!: Phaser.GameObjects.Rectangle;
   private keys!: Record<string, Phaser.Input.Keyboard.Key>;
@@ -77,6 +187,14 @@ export class PixelClashScene extends Phaser.Scene {
   private lastInputSent = "";
   private nextPingAt = 0;
   private pingMs: number | null = null;
+  private rttSamples: number[] = [];
+  private frameDurations: number[] = [];
+  private snapshotSizeSamples: number[] = [];
+  private snapshotEmissions = 0;
+  private serverStats: ServerPerformanceSnapshot | null = null;
+  private nextPerformanceStatsAt = 0;
+  private nextOverlayUpdateAt = 0;
+  private snapshotReceiveRate = 0;
   private localPredictionOffset = 0;
   private localPredictionOffsetY = 0;
   private localJumpVelocity = 0;
@@ -108,6 +226,11 @@ export class PixelClashScene extends Phaser.Scene {
     const hasAuthoritativeMatch = (this.match?.world?.width ?? 0) > WORLD.width;
     if (hasAuthoritativeMatch && !isNewerMatchSnapshot(this.match, state)) return;
     this.networkEventCount += 1;
+    this.snapshotEmissions += 1;
+    if (this.snapshotEmissions % 10 === 0) {
+      this.snapshotSizeSamples.push(new TextEncoder().encode(JSON.stringify(state)).length);
+      if (this.snapshotSizeSamples.length > 120) this.snapshotSizeSamples.shift();
+    }
     const previousLocalIndex = this.localIndex(this.match);
     const incomingLocalIndex = this.localIndex(state);
     const previousLocalX = this.match?.fighters?.[previousLocalIndex]?.x;
@@ -208,7 +331,15 @@ export class PixelClashScene extends Phaser.Scene {
       backgroundColor: "#101523",
       padding: { x: 7, y: 5 },
       lineSpacing: 2,
-    }).setScrollFactor(0).setDepth(9).setVisible(false);
+    }).setScrollFactor(0).setDepth(9).setVisible(false).setY(250);
+    this.performanceText = this.add.text(12, 102, "", {
+      fontFamily: "monospace",
+      fontSize: "10px",
+      color: "#a9f5c7",
+      backgroundColor: "#101523",
+      padding: { x: 7, y: 5 },
+      lineSpacing: 2,
+    }).setScrollFactor(0).setDepth(10).setVisible(import.meta.env.DEV && this.options.mode === "online");
     this.add.text(42, 76, "ULT", { fontFamily: "monospace", fontSize: "8px", color: "#efe1ff" }).setDepth(6);
     this.add.text(918, 76, "ULT", { fontFamily: "monospace", fontSize: "8px", color: "#efe1ff" }).setOrigin(1, 0).setDepth(6);
     this.cinematicTint = this.add.rectangle(WORLD.width / 2, WORLD.height / 2, WORLD.width, WORLD.height, 0x080916, 0)
@@ -235,6 +366,7 @@ export class PixelClashScene extends Phaser.Scene {
     if (!this.isSceneLive()) return;
     const dt = Math.min(deltaMs / 1000, 0.05);
     this.elapsed += dt;
+    this.updatePerformanceMonitoring(deltaMs);
     if (Phaser.Input.Keyboard.JustDown(this.keys.debugOverlay)) {
       this.debugText.setVisible(!this.debugText.visible);
     }
@@ -519,8 +651,63 @@ export class PixelClashScene extends Phaser.Scene {
     socket.emit("room:ping", {}, (response: { ok?: boolean }) => {
       if (this.isSceneLive() && response?.ok && socket.connected) {
         this.pingMs = Math.round(performance.now() - startedAt);
+        this.rttSamples.push(this.pingMs);
+        if (this.rttSamples.length > 120) this.rttSamples.shift();
+        if (import.meta.env.DEV) socket.emit("performance:rtt", { rttMs: this.pingMs });
       }
     });
+  }
+
+  private updatePerformanceMonitoring(deltaMs: number) {
+    if (!import.meta.env.DEV || this.options.mode !== "online") return;
+    if (Number.isFinite(deltaMs) && deltaMs >= 0) {
+      this.frameDurations.push(deltaMs);
+      if (this.frameDurations.length > 120) this.frameDurations.shift();
+    }
+    if (this.elapsed >= this.nextPerformanceStatsAt) {
+      this.nextPerformanceStatsAt = this.elapsed + 1;
+      this.options.socket?.emit("performance:stats", (response: { ok?: boolean; stats?: ServerPerformanceSnapshot }) => {
+        if (this.isSceneLive() && response?.ok && response.stats) this.serverStats = response.stats;
+      });
+    }
+    if (this.elapsed < this.nextOverlayUpdateAt) return;
+    this.nextOverlayUpdateAt = this.elapsed + 0.5;
+    this.updatePerformanceOverlay();
+  }
+
+  private updatePerformanceOverlay() {
+    const socket = this.options.socket;
+    const server = this.serverStats;
+    const averageRtt = this.rttSamples.length
+      ? this.rttSamples.reduce((sum, value) => sum + value, 0) / this.rttSamples.length
+      : this.pingMs;
+    const sortedRtt = [...this.rttSamples].sort((first, second) => first - second);
+    const rttP95 = sortedRtt.length
+      ? sortedRtt[Math.min(sortedRtt.length - 1, Math.ceil(sortedRtt.length * 0.95) - 1)]
+      : null;
+    const averageFrame = this.frameDurations.length
+      ? this.frameDurations.reduce((sum, value) => sum + value, 0) / this.frameDurations.length
+      : 0;
+    const sortedFrames = [...this.frameDurations].sort((first, second) => first - second);
+    const frameP95 = sortedFrames.length
+      ? sortedFrames[Math.min(sortedFrames.length - 1, Math.ceil(sortedFrames.length * 0.95) - 1)]
+      : 0;
+    const averageSnapshotBytes = this.snapshotSizeSamples.length
+      ? this.snapshotSizeSamples.reduce((sum, value) => sum + value, 0) / this.snapshotSizeSamples.length
+      : 0;
+    const serverSnapshotRate = server?.snapshotsPerSecond ?? 0;
+    const serverSnapshotBytes = server?.snapshotAverageBytes ?? averageSnapshotBytes;
+    const trafficBytesPerSecond = serverSnapshotRate * serverSnapshotBytes;
+    const fps = this.game.loop.actualFps;
+    const playerCount = server?.connectedPlayers ?? this.match?.fighters?.length ?? 0;
+    this.performanceText.setText([
+      `FPS ${Number.isFinite(fps) ? fps.toFixed(0) : "--"}  FRAME ${averageFrame.toFixed(1)}/${frameP95.toFixed(1)}ms avg/p95`,
+      `PING ${averageRtt === null ? "--" : averageRtt.toFixed(0)}ms avg / ${rttP95 === null ? "--" : rttP95.toFixed(0)}ms p95`,
+      `PLAYERS ${playerCount}  CONNECTION ${socket?.connected ? "CONNECTED" : "DISCONNECTED"}`,
+      `SERVER TICK ${server ? `${server.tickAverageMs.toFixed(2)}/${server.tickP95Ms.toFixed(2)}ms avg/p95` : "n/a"}  CPU ${server ? `${server.cpuPercent.toFixed(1)}%` : "n/a"}`,
+      `SNAPSHOTS ${serverSnapshotRate.toFixed(1)}/s server / ${this.snapshotReceiveRate.toFixed(1)}/s client`,
+      `NETWORK ${(trafficBytesPerSecond / 1024).toFixed(1)}KB/s est.  PAYLOAD ${serverSnapshotBytes.toFixed(0)}B avg / ${(server?.snapshotMaxBytes ?? 0).toFixed(0)}B max`,
+    ].join("\n"));
   }
 
   private observeHealth() {
@@ -644,6 +831,7 @@ export class PixelClashScene extends Phaser.Scene {
     if (this.elapsed - this.networkRateSampleAt >= 1) {
       const interval = this.elapsed - this.networkRateSampleAt;
       this.networkEventRate = Math.round(this.networkEventCount / interval);
+      this.snapshotReceiveRate = this.networkEventCount / interval;
       this.networkEventCount = 0;
       this.networkRateSampleAt = this.elapsed;
     }
@@ -669,7 +857,7 @@ export class PixelClashScene extends Phaser.Scene {
       `P${local.seat} X${local.x.toFixed(1)} Y${local.y.toFixed(1)} VX${local.vx.toFixed(1)} VY${local.vy.toFixed(1)}`,
       `STATE ${platform}  ATTACK ${local.attack ?? "none"}  CAMERA ${camera.scrollX.toFixed(0)},${camera.scrollY.toFixed(0)} Z${camera.zoom.toFixed(2)}`,
       `MEM ${memoryMb}  PROJECTILES ${match.projectiles?.length ?? 0}  PARTICLES ${this.effects.length}`,
-      `SOCKET LISTENERS ${socketListeners}  STATE EVENTS ${this.networkEventRate}/s`,
+      `SOCKET LISTENERS ${socketListeners}  STATE EVENTS ${this.networkEventRate}/s  CLIENT RX ${this.snapshotSizeSamples.length ? (this.snapshotSizeSamples.reduce((sum, value) => sum + value, 0) / this.snapshotSizeSamples.length).toFixed(0) : "--"}B avg`,
     ].join("\n"));
   }
 
@@ -718,7 +906,7 @@ export class PixelClashScene extends Phaser.Scene {
       const x = (index * 83 + this.elapsed * (8 + index % 4)) % world.width;
       const y = 55 + (index * 47) % Math.max(100, world.ground - 100);
       if (theme === 0 || theme === 3) g.lineBetween(x, y, x - 5, y + 15);
-      else g.fillCircle(x, y, 2 + (index % 2));
+      else fillCircle(g, x, y, 2 + (index % 2));
     }
     g.lineStyle(1, 0xc6d2e7, 0.18);
     for (let index = 0; index < 15; index += 1) {
@@ -739,8 +927,10 @@ export class PixelClashScene extends Phaser.Scene {
     };
     const color = colors[this.match?.mapId] ?? 0x48d7e8;
     for (const platform of platforms) {
-      g.fillStyle(0x111623, 0.94).fillRoundedRect(platform.x, platform.y, platform.width, platform.height, 4);
-      g.fillStyle(color, 0.78).fillRoundedRect(platform.x + 2, platform.y + 2, platform.width - 4, platform.height - 2, 3);
+      g.fillStyle(0x111623, 0.94);
+      drawRoundedRectangle(g, platform.x, platform.y, platform.width, platform.height, 4);
+      g.fillStyle(color, 0.78);
+      drawRoundedRectangle(g, platform.x + 2, platform.y + 2, platform.width - 4, platform.height - 2, 3);
       g.fillStyle(0xffffff, 0.45).fillRect(platform.x + 4, platform.y + 2, platform.width - 8, 2);
     }
   }
@@ -797,8 +987,10 @@ export class PixelClashScene extends Phaser.Scene {
       g.lineStyle(width, tint, 1).lineBetween(px(a.x), py(a.y), px(b.x), py(b.y));
     };
     const joint = (point: { x: number; y: number }, radius: number, tint: number) => {
-      g.fillStyle(0x172033, 1).fillCircle(px(point.x), py(point.y), radius + 1);
-      g.fillStyle(tint, 1).fillCircle(px(point.x), py(point.y), radius);
+      g.fillStyle(0x172033, 1);
+      fillCircle(g, px(point.x), py(point.y), radius + 1);
+      g.fillStyle(tint, 1);
+      fillCircle(g, px(point.x), py(point.y), radius);
     };
     const foot = (point: { x: number; y: number }) => {
       const footX = px(point.x) - (facing > 0 ? 1 : 11);
@@ -807,7 +999,8 @@ export class PixelClashScene extends Phaser.Scene {
       g.fillStyle(0xf4d089, 0.8).fillRect(footX + (facing > 0 ? 8 : 1), py(point.y) - 2, 3, 2 * scale);
     };
 
-    g.fillStyle(0x080d16, 0.5).fillEllipse(x + 22, fighter.y + fighter.height + 2, 54, 9);
+    g.fillStyle(0x080d16, 0.5);
+    fillEllipse(g, x + 22, fighter.y + fighter.height + 2, 54, 9);
     segment(pose.hipBack, pose.kneeBack, color, 9 * scale);
     segment(pose.kneeBack, pose.ankleBack, cos?.pantsStyle === "shorts" ? skin : pants, 7 * scale);
     segment(pose.hipFront, pose.kneeFront, color, 10 * scale);
@@ -818,16 +1011,19 @@ export class PixelClashScene extends Phaser.Scene {
     const torsoLeft = px(10);
     const torsoRight = px(34);
     const torsoWidth = Math.abs(torsoRight - torsoLeft);
-    g.fillStyle(0x172033, 1).fillRoundedRect(Math.min(torsoLeft, torsoRight) - 2, py(pose.torsoTop) - 1, torsoWidth + 4, (pose.torsoBottom - pose.torsoTop) * scale + 3, 5);
-    g.fillStyle(color, 1).fillRoundedRect(Math.min(torsoLeft, torsoRight), py(pose.torsoTop), torsoWidth, (pose.torsoBottom - pose.torsoTop) * scale, 4);
+    g.fillStyle(0x172033, 1);
+    drawRoundedRectangle(g, Math.min(torsoLeft, torsoRight) - 2, py(pose.torsoTop) - 1, torsoWidth + 4, (pose.torsoBottom - pose.torsoTop) * scale + 3, 5);
+    g.fillStyle(color, 1);
+    drawRoundedRectangle(g, Math.min(torsoLeft, torsoRight), py(pose.torsoTop), torsoWidth, (pose.torsoBottom - pose.torsoTop) * scale, 4);
     g.fillStyle(accent, 1).fillRect(Math.min(px(pose.hipBack.x), px(pose.hipFront.x)), py(pose.torsoBottom - 9), Math.abs(px(pose.hipFront.x) - px(pose.hipBack.x)) + 6, 5 * scale);
     g.fillStyle(0xffffff, 0.16).fillRect(Math.min(torsoLeft, torsoRight) + 3, py(pose.torsoTop) + 4, Math.max(2, torsoWidth * 0.22), (pose.torsoBottom - pose.torsoTop - 12) * scale);
     if (cos?.outfitStyle === "jacket") {
       g.lineStyle(2 * scale, accent, 0.9).lineBetween(px(22), py(pose.torsoTop + 4), px(22), py(pose.torsoBottom - 8));
       g.fillStyle(accent, 1).fillTriangle(px(17), py(pose.torsoTop + 2), px(22), py(pose.torsoTop + 11), px(27), py(pose.torsoTop + 2));
     } else if (cos?.outfitStyle === "armor") {
-      g.fillStyle(accent, 1).fillRoundedRect(px(5), py(pose.torsoTop + 1), 9 * scale, 8 * scale, 2);
-      g.fillRoundedRect(px(30), py(pose.torsoTop + 1), 9 * scale, 8 * scale, 2);
+      g.fillStyle(accent, 1);
+      drawRoundedRectangle(g, px(5), py(pose.torsoTop + 1), 9 * scale, 8 * scale, 2);
+      drawRoundedRectangle(g, px(30), py(pose.torsoTop + 1), 9 * scale, 8 * scale, 2);
     }
     segment({ x: 22, y: pose.torsoTop }, pose.neck, skin, 6 * scale);
     joint(pose.hipBack, 5 * scale, color);
@@ -848,8 +1044,10 @@ export class PixelClashScene extends Phaser.Scene {
 
     const headX = px(pose.head.x);
     const headY = py(pose.head.y);
-    g.fillStyle(0x172033, 1).fillRoundedRect(headX - 11 * scale, headY - 10 * scale, 22 * scale, 23 * scale, 5);
-    g.fillStyle(skin, 1).fillRoundedRect(headX - 9 * scale, headY - 8 * scale, 18 * scale, 19 * scale, 4);
+    g.fillStyle(0x172033, 1);
+    drawRoundedRectangle(g, headX - 11 * scale, headY - 10 * scale, 22 * scale, 23 * scale, 5);
+    g.fillStyle(skin, 1);
+    drawRoundedRectangle(g, headX - 9 * scale, headY - 8 * scale, 18 * scale, 19 * scale, 4);
     g.fillStyle(hair, 1).fillRect(headX - 10 * scale, headY - 11 * scale, 20 * scale, 7 * scale);
     if (cos?.hairStyle === "long") g.fillRect(headX - 10 * scale, headY - 5 * scale, 5 * scale, 20 * scale);
     if (cos?.hairStyle === "spiky") {
@@ -862,7 +1060,8 @@ export class PixelClashScene extends Phaser.Scene {
     }
     g.fillStyle(0x211d2b, 1).fillRect(px(pose.head.x + 5), headY + 1, 3 * scale, 2 * scale);
     if (cos?.mask) {
-      g.fillStyle(color, 1).fillRoundedRect(headX - 8 * scale, headY + 3 * scale, 16 * scale, 6 * scale, 2);
+      g.fillStyle(color, 1);
+      drawRoundedRectangle(g, headX - 8 * scale, headY + 3 * scale, 16 * scale, 6 * scale, 2);
     }
 
     if (fighter.attack && pose.phase === "active") {
@@ -874,22 +1073,26 @@ export class PixelClashScene extends Phaser.Scene {
         : 0xffef99;
       if (pose.attackPart === "ground") {
         g.lineStyle(4, effectColor, 0.8).lineBetween(worldX - facing * 24, worldY, worldX + facing * 12, worldY);
-        g.fillStyle(effectColor, 0.26).fillEllipse(worldX, worldY, 62, 16);
+        g.fillStyle(effectColor, 0.26);
+        fillEllipse(g, worldX, worldY, 62, 16);
       } else {
         const limb = pose.attackPart === "foot" ? pose.footFront : pose.handFront;
         const trail = pose.attackPart === "foot" ? 20 : 15;
         g.lineStyle(pose.attackPart === "foot" ? 5 : 4, effectColor, 0.8)
           .lineBetween(px(limb.x - facing * trail), py(limb.y + 3), worldX, worldY);
         if (fighter.attack === "special" || fighter.attack === "ultimate" || fighter.attack === "spiritBlast") {
-          g.fillStyle(effectColor, 0.34).fillCircle(worldX, worldY, fighter.attack === "ultimate" ? 17 : 12);
+          g.fillStyle(effectColor, 0.34);
+          fillCircle(g, worldX, worldY, fighter.attack === "ultimate" ? 17 : 12);
         }
       }
     }
     if (fighter.attack === "spiritBlast" && pose.phase === "startup") {
       const orbX = (px(pose.handBack.x) + px(pose.handFront.x)) / 2;
       const orbY = (py(pose.handBack.y) + py(pose.handFront.y)) / 2;
-      g.fillStyle(accent, 0.18).fillCircle(orbX, orbY, 8 + pose.extension * 5);
-      g.fillStyle(0xf6eaff, 0.78).fillCircle(orbX, orbY, 3 + pose.extension * 2);
+      g.fillStyle(accent, 0.18);
+      fillCircle(g, orbX, orbY, 8 + pose.extension * 5);
+      g.fillStyle(0xf6eaff, 0.78);
+      fillCircle(g, orbX, orbY, 3 + pose.extension * 2);
     }
     if (Math.abs(fighter.vx) > fighter.speed * 1.6) {
       g.fillStyle(accent, 0.25).fillRect(x - facing * 10, y + 38, 12, 4);
@@ -903,9 +1106,12 @@ export class PixelClashScene extends Phaser.Scene {
       const direction = Math.sign(projectile.vx);
       this.graphics.lineStyle(5, color, 0.28)
         .lineBetween(projectile.x - direction * 22, projectile.y, projectile.x, projectile.y);
-      this.graphics.fillStyle(color, 0.22).fillCircle(projectile.x, projectile.y, projectile.radius + 6);
-      this.graphics.fillStyle(color, 0.95).fillCircle(projectile.x, projectile.y, projectile.radius);
-      this.graphics.fillStyle(0xffffff, 0.88).fillCircle(projectile.x, projectile.y, Math.max(2, projectile.radius * 0.35));
+      this.graphics.fillStyle(color, 0.22);
+      fillCircle(this.graphics, projectile.x, projectile.y, projectile.radius + 6);
+      this.graphics.fillStyle(color, 0.95);
+      fillCircle(this.graphics, projectile.x, projectile.y, projectile.radius);
+      this.graphics.fillStyle(0xffffff, 0.88);
+      fillCircle(this.graphics, projectile.x, projectile.y, Math.max(2, projectile.radius * 0.35));
     }
   }
 
@@ -919,7 +1125,8 @@ export class PixelClashScene extends Phaser.Scene {
       ?? local;
     const g = this.hud;
     g.clear();
-    g.fillStyle(0x0c1220, 0.9).fillRoundedRect(20, 18, 920, 70, 8);
+    g.fillStyle(0x0c1220, 0.9);
+    drawRoundedRectangle(g, 20, 18, 920, 70, 8);
     if (local && opponent) {
       this.drawBar(g, 42, 44, 320, local.health, 100, 0xf05e67);
       this.drawBar(g, 598, 44, 320, opponent.health, 100, 0xf05e67);
@@ -940,8 +1147,10 @@ export class PixelClashScene extends Phaser.Scene {
       const width = 172;
       const height = 46;
       const mapRect = { x: x + 6, y: y + 5, width: width - 12, height: height - 10 };
-      g.fillStyle(0x0c1220, 0.88).fillRoundedRect(x, y, width, height, 5);
-      g.lineStyle(1, 0x9db4ca, 0.5).strokeRoundedRect(x, y, width, height, 5);
+      g.fillStyle(0x0c1220, 0.88);
+      drawRoundedRectangle(g, x, y, width, height, 5);
+      g.lineStyle(1, 0x9db4ca, 0.5);
+      drawRoundedRectangle(g, x, y, width, height, 5, true);
       for (const platform of match.platforms ?? []) {
         const point = worldToMinimap({ x: platform.x, y: platform.y }, match.world, mapRect);
         const platformWidth = Math.max(2, platform.width / match.world.width * mapRect.width);
@@ -967,8 +1176,8 @@ export class PixelClashScene extends Phaser.Scene {
           match.world,
           mapRect,
         );
-        g.fillStyle(fighter.team === "red" ? 0xff706d : 0x68c9f0, fighter.health > 0 ? 1 : 0.35)
-          .fillCircle(dot.x, dot.y, fighter.seat === this.options.seat ? 4 : 2.5);
+        g.fillStyle(fighter.team === "red" ? 0xff706d : 0x68c9f0, fighter.health > 0 ? 1 : 0.35);
+        fillCircle(g, dot.x, dot.y, fighter.seat === this.options.seat ? 4 : 2.5);
       }
       this.drawOffscreenIndicators(g, match);
     }
@@ -1023,8 +1232,10 @@ export class PixelClashScene extends Phaser.Scene {
     skills.forEach((skill, index) => {
       const x = startX + index * (width + gap);
       const ready = Boolean(fighter && fighter.energy >= skill.cost && skill.cooldown <= 0);
-      graphics.fillStyle(ready ? 0x25334a : 0x171d2a, 0.94).fillRoundedRect(x, y, width, 34, 4);
-      graphics.lineStyle(1, ready ? 0x9c7bd7 : 0x596171, ready ? 0.85 : 0.55).strokeRoundedRect(x, y, width, 34, 4);
+      graphics.fillStyle(ready ? 0x25334a : 0x171d2a, 0.94);
+      drawRoundedRectangle(graphics, x, y, width, 34, 4);
+      graphics.lineStyle(1, ready ? 0x9c7bd7 : 0x596171, ready ? 0.85 : 0.55);
+      drawRoundedRectangle(graphics, x, y, width, 34, 4, true);
       const text = this.skillLabels[index] ?? this.add.text(x + width / 2, y + 17, "", {
         fontFamily: "monospace", fontSize: "8px", color: ready ? "#e4d8ff" : "#8994a4",
         align: "center", lineSpacing: 1,
@@ -1044,7 +1255,8 @@ export class PixelClashScene extends Phaser.Scene {
 
   private drawEffect(effect: { x: number; y: number; color: number; damage?: number; life: number }) {
     if (effect.damage !== undefined) {
-      this.graphics.fillStyle(effect.color, 0.9).fillCircle(effect.x, effect.y, 3 + effect.life * 5);
+      this.graphics.fillStyle(effect.color, 0.9);
+      fillCircle(this.graphics, effect.x, effect.y, 3 + effect.life * 5);
       return;
     }
     this.graphics.fillStyle(effect.color, Math.min(1, effect.life * 4)).fillRect(effect.x, effect.y, 4, 4);
@@ -1082,7 +1294,7 @@ export class PixelClashScene extends Phaser.Scene {
   private cleanup() {
     if (this.disposed) return;
     this.disposed = true;
-    this.input.off(Phaser.Input.Events.POINTER_DOWN, this.onSkillPointerDown);
+    this.input?.off(Phaser.Input.Events.POINTER_DOWN, this.onSkillPointerDown);
     this.options.socket?.off("match:state", this.onRemoteState);
     this.options.socket?.off("room:update", this.onRoomUpdate);
     this.options.socket?.off("room:notice", this.onRoomNotice);
