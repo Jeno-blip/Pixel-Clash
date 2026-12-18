@@ -203,6 +203,8 @@ test("two independent Socket.IO clients create a room and receive the same attac
   });
 
   await waitForHealth(url, server);
+  const accountResponse = await fetch(`${url}/api/me`);
+  assert.ok([401, 503].includes(accountResponse.status), "guest server remains healthy when account auth is optional");
   const first = await connect(url, "integration-player-token-001");
   sockets.push(first);
   const second = await connect(url, "integration-player-token-002");

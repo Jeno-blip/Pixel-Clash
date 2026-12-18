@@ -2,6 +2,9 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSPrope
 import { io, type Socket } from "socket.io-client";
 import { CHARACTERS, PRESET_COSMETICS } from "../../shared/combat.js";
 import { audioManager, DEFAULT_AUDIO_SETTINGS, type AudioSettings } from "./audio/AudioManager.js";
+import { AccountDashboard, type AccountPayload } from "./auth/AccountDashboard.js";
+import { SERVER_URL } from "./auth/accountApi.js";
+import { supabase, type AccountSession } from "./auth/supabase.js";
 import {
   ArcadeLobby,
   ArcadeMatch,
@@ -82,22 +85,6 @@ const PROFILE_KEY = "pixel-clash-browser-profile-v1";
 const ROOM_KEY = "pixel-clash-active-room-v1";
 const ARCADE_ROOM_KEY = "pixel-game-active-arcade-room-v1";
 const MAX_SAVED_CHARACTERS = 8;
-const SOCKET_URL = (() => {
-  const configured = import.meta.env.VITE_SOCKET_URL?.trim()
-    || (import.meta.env.DEV ? "http://localhost:3001" : "https://pixel-clash-vvr5.onrender.com");
-  try {
-    const url = new URL(configured);
-    const normalizedPath = url.pathname.replace(/\/socket\.io\/?$/, "").replace(/\/+$/, "");
-    url.pathname = normalizedPath || "/";
-    if (url.pathname === "/") url.pathname = "";
-    url.search = "";
-    url.hash = "";
-    return url.origin + (url.pathname ? url.pathname : "");
-  } catch {
-    return configured.replace(/\/+$/, "");
-  }
-})();
-
 function getSavedArcadeRoom(): { gameType: ArcadeGameType; roomCode: string } | null {
   try {
     const saved = JSON.parse(localStorage.getItem(ARCADE_ROOM_KEY) ?? "null");
@@ -325,6 +312,11 @@ function applyLocalReactionMove(state: ReactionGameState, playerId: string, row:
 
 function App() {
   const [profile, setProfile] = useState<Profile>(loadProfile);
+  const [accountSession, setAccountSession] = useState<AccountSession | null>(null);
+  const [accountReady, setAccountReady] = useState(!supabase);
+  const guestProfileRef = useRef<Profile | null>(null);
+  const accountUserIdRef = useRef<string | null>(null);
+  const skipLocalStorageWriteRef = useRef(false);
   const [nicknameDraft, setNicknameDraft] = useState(profile.displayName);
   const [nicknameError, setNicknameError] = useState("");
   const [page, setPage] = useState<View>(initialView);
@@ -365,8 +357,47 @@ function App() {
   const [arcadeNotice, setArcadeNotice] = useState("");
 
   useEffect(() => {
+    if (!supabase) {
+      setAccountReady(true);
+      return;
+    }
+    let active = true;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setAccountSession(session);
+      setAccountReady(true);
+    });
+    void supabase.auth.getSession().then(({ data, error }) => {
+      if (!active) return;
+      if (error) setConnectionError(`Could not restore your account session: ${error.message}`);
+      setAccountSession(data.session);
+      setAccountReady(true);
+    });
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
     audioManager.setSettings(profile.audioSettings);
   }, [profile.audioSettings]);
+
+  useEffect(() => {
+    const userId = accountSession?.user.id ?? null;
+    if (userId) {
+      if (!accountUserIdRef.current) guestProfileRef.current = profile;
+      accountUserIdRef.current = userId;
+      return;
+    }
+    if (!accountUserIdRef.current) return;
+    accountUserIdRef.current = null;
+    const guestProfile = guestProfileRef.current;
+    guestProfileRef.current = null;
+    if (guestProfile) {
+      skipLocalStorageWriteRef.current = true;
+      setProfile({ ...guestProfile, playerToken: profile.playerToken });
+    }
+  }, [accountSession?.user.id, profile.playerToken]);
 
   useEffect(() => {
     const handlePointerDown = (event: PointerEvent) => {
@@ -405,8 +436,14 @@ function App() {
   }, [page, gameMode, gameResult, seat, arcadeState?.status]);
 
   useEffect(() => {
-    localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
-  }, [profile]);
+    if (skipLocalStorageWriteRef.current) {
+      skipLocalStorageWriteRef.current = false;
+      return;
+    }
+    if (!accountSession && !accountUserIdRef.current) {
+      localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+    }
+  }, [profile, accountSession]);
 
   useEffect(() => {
     if (!soloArcade || arcadeState?.gameType !== "reaction") return;
@@ -476,13 +513,14 @@ function App() {
             };
           }
         }
-        if (current.phase === "discussion" && current.chat.length < 6) {
+        const currentRoundChat = current.chat.filter((entry) => entry.round === current.round);
+        if (current.phase === "discussion" && currentRoundChat.length < 6) {
           const ai = current.players.find((player) => player.isAI && !player.eliminated);
           if (ai) {
             const messages = ["The clues did not mention a clear detail.", "I need to think about who sounds uncertain.", "That description could apply to several choices."];
             return {
               ...current,
-              chat: [...current.chat, { messageId: `ai-chat-${now}`, playerId: ai.playerId, name: ai.name, text: messages[current.chat.length % messages.length], createdAt: now, round: current.round }],
+              chat: [...current.chat, { messageId: `ai-chat-${now}`, playerId: ai.playerId, name: ai.name, text: messages[currentRoundChat.length % messages.length], createdAt: now, round: current.round }],
               revision: current.revision + 1,
             };
           }
@@ -490,11 +528,10 @@ function App() {
         if (current.phase === "voting" && now >= current.phaseDeadline) {
           const active = current.players.filter((player) => !player.eliminated);
           const imposters = current.roles?.filter((role) => role.isImposter).map((role) => role.playerId) ?? [];
-          const aiTargets = active.filter((player) => player.isAI).map((player, index) =>
-            active[(index + 1) % active.length]?.playerId ?? active[0].playerId);
-          if (current.humanVoteTarget) aiTargets.push(current.humanVoteTarget);
           const targetCounts = new Map<string, number>();
-          for (const target of aiTargets) targetCounts.set(target, (targetCounts.get(target) ?? 0) + 1);
+          for (const vote of current.voteDetails ?? []) {
+            targetCounts.set(vote.targetPlayerId, (targetCounts.get(vote.targetPlayerId) ?? 0) + 1);
+          }
           let targetId: string | null = null;
           let highest = 0;
           for (const [candidate, count] of targetCounts) {
@@ -508,7 +545,9 @@ function App() {
           const targetWasImposter = Boolean(target && imposters.includes(target.playerId));
           const remainingImposters = players.filter((player) => !player.eliminated && imposters.includes(player.playerId)).length;
           const remainingNormals = players.filter((player) => !player.eliminated && !imposters.includes(player.playerId)).length;
-          const winner = remainingImposters === 0 ? "normal" : remainingImposters >= remainingNormals ? "imposter" : null;
+          const winner = remainingImposters === 0 ? "normal"
+            : remainingImposters >= remainingNormals || current.round >= current.maxRounds ? "imposter"
+              : null;
           return {
             ...current,
             players,
@@ -517,7 +556,45 @@ function App() {
             winner,
             lastVotedOut: target?.playerId ?? null,
             lastVotedWasImposter: target ? targetWasImposter : null,
+            voteCounts: Object.fromEntries(targetCounts),
+            voteDetails: current.voteDetails ?? [],
+            voteSkipped: false,
             phaseDeadline: winner ? 0 : now + 5000,
+            revision: current.revision + 1,
+          };
+        }
+        if (current.phase === "results" && now >= current.phaseDeadline) {
+          const active = current.players.filter((player) => !player.eliminated);
+          if (active.length < 3 || current.round >= current.maxRounds) {
+            return {
+              ...current,
+              phase: "finished",
+              status: "finished",
+              winner: "imposter",
+              phaseDeadline: 0,
+              revision: current.revision + 1,
+            };
+          }
+          return {
+            ...current,
+            players: current.players.map((player) => ({ ...player, hasClue: false })),
+            phase: "clues",
+            round: current.round + 1,
+            clueTurnPlayerId: active[0]?.playerId ?? null,
+            phaseDeadline: now + 30000,
+            voted: false,
+            humanVoteTarget: undefined,
+            voteCounts: undefined,
+            voteDetails: undefined,
+            voteSkipped: false,
+            discussionSkipVotes: 0,
+            discussionSkipRequired: active.length,
+            selfSkippedDiscussion: false,
+            votingSkipVotes: 0,
+            votingSkipRequired: active.length,
+            selfSkippedVoting: false,
+            lastVotedOut: null,
+            lastVotedWasImposter: null,
             revision: current.revision + 1,
           };
         }
@@ -528,14 +605,14 @@ function App() {
   }, [soloArcade, arcadeState?.gameType]);
 
   useEffect(() => {
-    if (!networkEnabled) return;
-    if (!SOCKET_URL || !/^https?:\/\//i.test(SOCKET_URL)) {
+    if (!networkEnabled || !accountReady) return;
+    if (!SERVER_URL || !/^https?:\/\//i.test(SERVER_URL)) {
       setConnected(false);
-      setConnectionError("Multiplayer server URL is missing or invalid. Set VITE_SOCKET_URL to your Render service URL and redeploy the Vercel site.");
+      setConnectionError("Multiplayer server URL is missing or invalid. Set VITE_SERVER_URL (or legacy VITE_SOCKET_URL) to your realtime service URL and redeploy the Vercel site.");
       return;
     }
-    const newSocket = io(SOCKET_URL, {
-      auth: { playerToken: profile.playerToken },
+    const newSocket = io(SERVER_URL, {
+      auth: { playerToken: profile.playerToken, accessToken: accountSession?.access_token },
       reconnection: true,
       reconnectionAttempts: 20,
       reconnectionDelay: 500,
@@ -597,8 +674,8 @@ function App() {
     newSocket.on("connect_error", (error: Error) => {
       setConnected(false);
       const description = "description" in error && error.description ? ` (${String(error.description)})` : "";
-      console.error("Pixel Clash multiplayer connection failed", { url: SOCKET_URL, error });
-      setConnectionError(`Multiplayer connection failed: ${error.message}${description}. Check the Render service is live, Vercel VITE_SOCKET_URL, and Render ALLOWED_ORIGINS.`);
+      console.error("Pixel Clash multiplayer connection failed", { url: SERVER_URL, error });
+      setConnectionError(`Multiplayer connection failed: ${error.message}${description}. Check the realtime service is live, Vercel VITE_SERVER_URL, and backend ALLOWED_ORIGINS.`);
     });
     newSocket.on("disconnect", () => setConnected(false));
     newSocket.on("room:update", (nextRoom: Room) => {
@@ -684,10 +761,61 @@ function App() {
       setSocket(null);
       setConnected(false);
     };
-  }, [networkEnabled, profile.playerToken]);
+  }, [networkEnabled, accountReady, profile.playerToken, accountSession?.access_token]);
 
   const patchProfile = useCallback((patch: Partial<Profile>) => {
     setProfile((current) => ({ ...current, ...patch }));
+  }, []);
+
+  const applyAccountData = useCallback((account: AccountPayload) => {
+    const cloudCharacterId = CHARACTERS.some((character) => character.id === account.profile.character_id)
+      ? account.profile.character_id
+      : "blaze";
+    const hasCloudCosmetics = Object.keys(account.profile.cosmetics).length > 0;
+    const hasCloudProfile = cloudCharacterId !== "blaze" || hasCloudCosmetics;
+    const accountSettings = account.settings;
+    const savedAudio = accountSettings.audioSettings && typeof accountSettings.audioSettings === "object"
+      ? accountSettings.audioSettings as Record<string, unknown>
+      : {};
+    const audioSettings = Object.fromEntries(
+      Object.entries(DEFAULT_AUDIO_SETTINGS).map(([key, fallback]) => {
+        const value = savedAudio[key];
+        return [key, typeof fallback === "boolean"
+          ? typeof value === "boolean" ? value : fallback
+          : Number.isFinite(value) ? Math.max(0, Math.min(1, Number(value))) : fallback];
+      }),
+    ) as AudioSettings;
+    setProfile((current) => ({
+      ...current,
+      displayName: /^[a-zA-Z0-9 _.-]{3,16}$/.test(account.profile.display_name)
+        ? account.profile.display_name
+        : current.displayName,
+      characterId: hasCloudProfile ? cloudCharacterId : current.characterId,
+      cosmetics: hasCloudProfile
+        ? normalizeCosmetics(account.profile.cosmetics as Partial<Cosmetics>, cloudCharacterId)
+        : current.cosmetics,
+      savedCharacters: Array.isArray(accountSettings.savedCharacters)
+        ? normalizeSavedCharacters(accountSettings.savedCharacters)
+        : current.savedCharacters,
+      dropDownKey: ["X", "C", "ARROWDOWN"].includes(String(accountSettings.dropDownKey))
+        ? accountSettings.dropDownKey as DropDownKey
+        : current.dropDownKey,
+      difficulty: ["EASY", "NORMAL", "HARD"].includes(String(accountSettings.difficulty))
+        ? accountSettings.difficulty as Profile["difficulty"]
+        : current.difficulty,
+      quality: ["LOW", "MEDIUM", "HIGH"].includes(String(accountSettings.quality))
+        ? accountSettings.quality as Profile["quality"]
+        : current.quality,
+      audioSettings: Object.keys(savedAudio).length ? audioSettings : current.audioSettings,
+      cameraZoom: ["near", "normal", "wide"].includes(String(accountSettings.cameraZoom))
+        ? accountSettings.cameraZoom as Profile["cameraZoom"]
+        : current.cameraZoom,
+      cameraMode: ["follow", "combat", "wide"].includes(String(accountSettings.cameraMode))
+        ? accountSettings.cameraMode as Profile["cameraMode"]
+        : current.cameraMode,
+      xp: account.progress.xp,
+      level: account.progress.level,
+    }));
   }, []);
 
   const patchCosmetics = useCallback((patch: Partial<Cosmetics>) => {
@@ -908,6 +1036,11 @@ function App() {
         discussionSkipVotes: 0,
         discussionSkipRequired: activePlayers,
         selfSkippedDiscussion: false,
+        votingSkipVotes: 0,
+        votingSkipRequired: activePlayers,
+        selfSkippedVoting: false,
+        voteSkipped: false,
+        voteDetails: [],
         clueTurnPlayerId: null,
         phaseDeadline: Date.now() + 5000,
         lastVotedOut: null,
@@ -939,6 +1072,26 @@ function App() {
     setPage("arcadeLobby");
     setNetworkEnabled(true);
   };
+
+  const joinSharedRoom = useCallback((gameMode: string, roomCode: string) => {
+    setRoomCodeInput(roomCode);
+    if (gameMode === "pixel_clash") {
+      enterMultiplayer();
+      return;
+    }
+    const gameType = gameMode === "pixel_reaction" ? "reaction"
+      : gameMode === "pixel_tank_battle" ? "tank"
+        : gameMode === "pixel_imposter" ? "imposter"
+          : null;
+    if (!gameType) return;
+    setSelectedArcadeGame(gameType);
+    setArcadeInitialMode("online");
+    setArcadeError("");
+    setArcadeNotice("");
+    setSoloArcade(false);
+    setPage("arcadeLobby");
+    setNetworkEnabled(true);
+  }, []);
 
   const sendArcadeAction = (event: string, payload: object = {}) => {
     const currentSocket = socketRef.current;
@@ -1091,7 +1244,7 @@ function App() {
         }
         return { ...current, xp, level };
       });
-    } else if (winner !== null && winner === seat) {
+    } else if (gameMode !== "online" && winner !== null && winner === seat) {
       setProfile((current) => {
         const xp = current.xp + 50;
         return { ...current, xp, level: Math.floor(xp / 200) + 1 };
@@ -1202,12 +1355,26 @@ function App() {
           </span>
         </button>
         <div className="topbar-right">
-          <span className="profile-chip">{profile.displayName || "PLAYER"} · {profile.characterId.toUpperCase()} · LV {profile.level}</span>
+          <span className="profile-chip">{profile.displayName || "PLAYER"} · {profile.characterId.toUpperCase()} · LV {profile.level}{accountSession ? " · CLOUD" : " · GUEST"}</span>
           {page === "game" && <button className="icon-button" onClick={fullscreen} title="Toggle fullscreen">⛶</button>}
         </div>
       </header>
 
       <div className="scanlines" aria-hidden="true" />
+      <AccountDashboard
+        visible={page === "hub"}
+        session={accountSession}
+        profile={profile}
+        activeRoomCode={
+          room && !room.hasPassword && room.players.some((player) => player.seat === seat && player.isHost)
+            ? room.roomCode
+            : arcadeRoom && !arcadeRoom.hasPassword && arcadeRoom.players.some((player) => player.playerId === arcadePlayerId && player.isHost)
+              ? arcadeRoom.roomCode
+              : null
+        }
+        onAccountLoaded={applyAccountData}
+        onJoinRoom={joinSharedRoom}
+      />
       {page === "hub" && (
         <section className="game-hub">
           <div className="hub-heading">
@@ -1342,6 +1509,7 @@ function App() {
           initialMode={arcadeInitialMode}
           connected={connected}
           room={arcadeRoom}
+          initialRoomCode={roomCodeInput}
           error={arcadeError || connectionError}
           notice={arcadeNotice}
           playerId={arcadePlayerId}
@@ -1407,7 +1575,15 @@ function App() {
           }}
           onVote={(targetPlayerId) => {
             if (soloArcade) {
-              setArcadeState((current) => current?.gameType === "imposter" ? { ...current, voted: true, humanVoteTarget: targetPlayerId } : current);
+              setArcadeState((current) => current?.gameType === "imposter" ? {
+                ...current,
+                voted: true,
+                humanVoteTarget: targetPlayerId,
+                voteDetails: [
+                  ...(current.voteDetails ?? []).filter((vote) => vote.voterId !== current.selfPlayerId),
+                  { voterId: current.selfPlayerId, targetPlayerId },
+                ],
+              } : current);
               return;
             }
             sendArcadeAction("arcade:imposter:vote", { targetPlayerId });
@@ -1425,17 +1601,92 @@ function App() {
           }}
           onSkipDiscussion={() => {
             if (soloArcade) {
-              setArcadeState((current) => current?.gameType === "imposter" && current.phase === "discussion" ? {
-                ...current,
-                phase: "voting",
-                phaseDeadline: Date.now() + 45000,
-                discussionSkipVotes: current.players.filter((player) => !player.eliminated).length,
-                selfSkippedDiscussion: true,
-                revision: current.revision + 1,
-              } : current);
+              setArcadeState((current) => {
+                if (current?.gameType !== "imposter" || current.phase !== "discussion") return current;
+                const active = current.players.filter((player) => !player.eliminated);
+                const now = Date.now();
+                if (current.round <= 2) {
+                  if (active.length < 3 || current.round >= current.maxRounds) {
+                    return {
+                      ...current,
+                      phase: "finished",
+                      status: "finished",
+                      winner: "imposter",
+                      phaseDeadline: 0,
+                      selfSkippedDiscussion: true,
+                      revision: current.revision + 1,
+                    };
+                  }
+                  return {
+                    ...current,
+                    players: current.players.map((player) => ({ ...player, hasClue: false })),
+                    phase: "clues",
+                    round: current.round + 1,
+                    clueTurnPlayerId: active[0]?.playerId ?? null,
+                    phaseDeadline: now + 30000,
+                    discussionSkipVotes: 0,
+                    discussionSkipRequired: active.length,
+                    selfSkippedDiscussion: false,
+                    votingSkipVotes: 0,
+                    votingSkipRequired: active.length,
+                    selfSkippedVoting: false,
+                    voteSkipped: false,
+                    voteCounts: undefined,
+                    voteDetails: undefined,
+                    voted: false,
+                    humanVoteTarget: undefined,
+                    lastVotedOut: null,
+                    lastVotedWasImposter: null,
+                    revision: current.revision + 1,
+                  };
+                }
+                const aiVotes = active.filter((player) => player.isAI).map((player, index) => ({
+                  voterId: player.playerId,
+                  targetPlayerId: active[(index + 1) % active.length]?.playerId ?? active[0].playerId,
+                }));
+                return {
+                  ...current,
+                  phase: "voting",
+                  phaseDeadline: now + 45000,
+                  discussionSkipVotes: active.length,
+                  selfSkippedDiscussion: true,
+                  votingSkipVotes: 0,
+                  votingSkipRequired: active.length,
+                  selfSkippedVoting: false,
+                  voteSkipped: false,
+                  voteDetails: aiVotes,
+                  revision: current.revision + 1,
+                };
+              });
               return;
             }
             sendArcadeAction("arcade:imposter:skip");
+          }}
+          onSkipVoting={() => {
+            if (soloArcade) {
+              setArcadeState((current) => {
+                if (current?.gameType !== "imposter" || current.phase !== "voting") return current;
+                const finished = current.round >= current.maxRounds;
+                const activePlayers = current.players.filter((player) => !player.eliminated).length;
+                return {
+                  ...current,
+                  phase: finished ? "finished" : "results",
+                  status: finished ? "finished" : current.status,
+                  winner: finished ? "imposter" : null,
+                  phaseDeadline: finished ? 0 : Date.now() + 5000,
+                  voteCounts: {},
+                  voteDetails: [],
+                  voteSkipped: true,
+                  lastVotedOut: null,
+                  lastVotedWasImposter: null,
+                  votingSkipVotes: activePlayers,
+                  selfSkippedVoting: true,
+                  revision: current.revision + 1,
+                };
+              });
+              return;
+            }
+            sendArcadeAction("arcade:imposter:skip-voting");
           }}
           onReport={(targetPlayerId) => sendArcadeAction("arcade:imposter:report", { targetPlayerId, reason: "In-game report" })}
           onLeave={closeArcadeRoom}

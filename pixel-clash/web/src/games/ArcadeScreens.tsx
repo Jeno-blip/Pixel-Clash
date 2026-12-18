@@ -97,8 +97,12 @@ export type ImposterGameState = {
   discussionSkipVotes: number;
   discussionSkipRequired: number;
   selfSkippedDiscussion: boolean;
+  votingSkipVotes: number;
+  votingSkipRequired: number;
+  selfSkippedVoting: boolean;
+  voteSkipped: boolean;
   voteCounts?: Record<string, number>;
-  voteDetails?: Array<{ voterId: string; targetPlayerId: string }> | null;
+  voteDetails?: Array<{ voterId: string; targetPlayerId: string }>;
   roles?: Array<{ playerId: string; isImposter: boolean; word: string }>;
   normalWord?: string;
   solo?: boolean;
@@ -109,6 +113,7 @@ export type ImposterGameState = {
 type ArcadeLobbyProps = {
   gameType: ArcadeGameType;
   initialMode?: "solo" | "online";
+  initialRoomCode?: string;
   connected: boolean;
   room: ArcadeRoom | null;
   error: string;
@@ -134,7 +139,6 @@ const IMPOSTER_SETTINGS: Record<string, string | number | boolean> = {
   votingSeconds: 30,
   rounds: 5,
   category: "",
-  anonymousVotes: true,
   filterProfanity: true,
 };
 const TANK_SETTINGS: Record<string, string | number | boolean> = {
@@ -148,14 +152,14 @@ const TANK_SETTINGS: Record<string, string | number | boolean> = {
 };
 
 export function ArcadeLobby({
-  gameType, initialMode = "solo", connected, room, error, notice, playerId, onCreate, onJoin, onReady, onSettings, onStart, onCopyCode, onCopyLink, onLeave, onBack, onStartSolo,
+  gameType, initialMode = "solo", initialRoomCode, connected, room, error, notice, playerId, onCreate, onJoin, onReady, onSettings, onStart, onCopyCode, onCopyLink, onLeave, onBack, onStartSolo,
 }: ArcadeLobbyProps) {
   const isReaction = gameType === "reaction";
   const isTank = gameType === "tank";
   const minimumPlayers = isReaction || isTank ? 2 : 4;
   const [roomName, setRoomName] = useState(isReaction ? "Pixel Reaction Room" : isTank ? "Pixel Tank Arena" : "Pixel Imposter Room");
   const [password, setPassword] = useState("");
-  const [joinCode, setJoinCode] = useState(new URLSearchParams(window.location.search).get("room")?.toUpperCase() ?? "");
+  const [joinCode, setJoinCode] = useState(initialRoomCode ?? new URLSearchParams(window.location.search).get("room")?.toUpperCase() ?? "");
   const [joinPassword, setJoinPassword] = useState("");
   const [settings, setSettings] = useState({ ...(isReaction ? REACTION_SETTINGS : isTank ? TANK_SETTINGS : IMPOSTER_SETTINGS) });
   const [playMode, setPlayMode] = useState<"solo" | "online">(initialMode);
@@ -287,7 +291,6 @@ export function ArcadeLobby({
                       {["Food", "Animals", "Technology", "Places", "Nature", "Entertainment", "Everyday Objects"].map((category) => <option value={category} key={category}>{category.toUpperCase()}</option>)}
                     </select>
                   </label>
-                  <label className="check-field"><input type="checkbox" checked={Boolean(room.settings.anonymousVotes)} onChange={(event) => updateSetting("anonymousVotes", event.target.checked)} /> ANONYMOUS VOTING</label>
                   <label className="check-field"><input type="checkbox" checked={Boolean(room.settings.filterProfanity)} onChange={(event) => updateSetting("filterProfanity", event.target.checked)} /> FILTER PROFANITY IN CHAT</label>
                 </div>
               )}
@@ -467,7 +470,6 @@ export function ArcadeLobby({
                     {["Food", "Animals", "Technology", "Places", "Nature", "Entertainment", "Everyday Objects"].map((category) => <option value={category} key={category}>{category.toUpperCase()}</option>)}
                   </select>
                 </label>
-                <label className="check-field"><input type="checkbox" checked={Boolean(settings.anonymousVotes)} onChange={(event) => setSettings({ ...settings, anonymousVotes: event.target.checked })} /> ANONYMOUS VOTING</label>
                 <label className="check-field"><input type="checkbox" checked={Boolean(settings.filterProfanity)} onChange={(event) => setSettings({ ...settings, filterProfanity: event.target.checked })} /> FILTER PROFANITY IN CHAT</label>
               </div>
             )}
@@ -499,17 +501,18 @@ type ArcadeMatchProps = {
   onVote: (playerId: string) => void;
   onChat: (text: string) => void;
   onSkipDiscussion: () => void;
+  onSkipVoting: () => void;
   onReport: (playerId: string) => void;
   onLeave: () => void;
   onRestart: () => void;
   onBackToLobby: () => void;
 };
 
-export function ArcadeMatch({ room, state, error, onReactionMove, onTankInput, onTankShoot, onClue, onVote, onChat, onSkipDiscussion, onReport, onLeave, onRestart, onBackToLobby }: ArcadeMatchProps) {
+export function ArcadeMatch({ room, state, error, onReactionMove, onTankInput, onTankShoot, onClue, onVote, onChat, onSkipDiscussion, onSkipVoting, onReport, onLeave, onRestart, onBackToLobby }: ArcadeMatchProps) {
   if (!state) return <section className="content-card arcade-match"><div className="game-loading">SYNCING AUTHORITATIVE MATCH STATE…</div></section>;
   if (state.gameType === "reaction") return <ReactionMatch room={room} state={state} error={error} onMove={onReactionMove} onLeave={onLeave} />;
   if (state.gameType === "tank") return <TankMatch room={room} state={state} error={error} onInput={onTankInput} onShoot={onTankShoot} onLeave={onLeave} onRestart={onRestart} />;
-  return <ImposterMatch room={room} state={state} error={error} onClue={onClue} onVote={onVote} onChat={onChat} onSkipDiscussion={onSkipDiscussion} onReport={onReport} onLeave={onLeave} onBackToLobby={onBackToLobby} />;
+  return <ImposterMatch room={room} state={state} error={error} onClue={onClue} onVote={onVote} onChat={onChat} onSkipDiscussion={onSkipDiscussion} onSkipVoting={onSkipVoting} onReport={onReport} onLeave={onLeave} onBackToLobby={onBackToLobby} />;
 }
 
 function ReactionMatch({ room, state, error, onMove, onLeave }: {
@@ -1069,7 +1072,7 @@ function TankMatch({ room, state: incomingState, error, onInput, onShoot, onLeav
   );
 }
 
-function ImposterMatch({ room, state, error, onClue, onVote, onChat, onSkipDiscussion, onReport, onLeave, onBackToLobby }: {
+function ImposterMatch({ room, state, error, onClue, onVote, onChat, onSkipDiscussion, onSkipVoting, onReport, onLeave, onBackToLobby }: {
   room: ArcadeRoom;
   state: ImposterGameState;
   error: string;
@@ -1077,6 +1080,7 @@ function ImposterMatch({ room, state, error, onClue, onVote, onChat, onSkipDiscu
   onVote: (playerId: string) => void;
   onChat: (text: string) => void;
   onSkipDiscussion: () => void;
+  onSkipVoting: () => void;
   onReport: (playerId: string) => void;
   onLeave: () => void;
   onBackToLobby: () => void;
@@ -1131,7 +1135,7 @@ function ImposterMatch({ room, state, error, onClue, onVote, onChat, onSkipDiscu
           {state.phase === "clues" && (
             <div>
               <div className="clue-history">
-                {state.clues.length ? state.clues.map((entry, index) => <div className="clue-entry" key={`${entry.playerId}-${index}`}><b>{entry.name}</b><span>{entry.text}</span></div>) : <p className="muted">No clues yet. Clues are visible to everyone once submitted.</p>}
+                {state.clues.length ? state.clues.map((entry, index) => <div className="clue-entry" key={`${entry.playerId}-${index}`}><b>{entry.name} · ROUND {entry.round}</b><span>{entry.text}</span></div>) : <p className="muted">No clues yet. Clues are visible to everyone once submitted.</p>}
               </div>
               {canGiveClue && !me?.hasClue && <form className="arcade-chat-form" onSubmit={submitClue}><input value={clue} maxLength={100} minLength={2} placeholder="Give a short clue…" onChange={(event) => setClue(event.target.value)} /><button className="primary-button">SUBMIT CLUE</button></form>}
               {!canGiveClue && <p className="muted">{currentPlayer ? `Waiting for ${currentPlayer.name} to submit a clue…` : "All clues are in."}</p>}
@@ -1139,29 +1143,42 @@ function ImposterMatch({ room, state, error, onClue, onVote, onChat, onSkipDiscu
           )}
           {state.phase === "discussion" && (
             <div className="imposter-chat">
-              <p className="muted">Discussion has no timer. Everyone can vote to skip to the normal vote.</p>
+              <p className="muted">{state.round <= 2 ? "No elimination vote in Rounds 1–2. Everyone can vote to continue to the next round." : "Discussion has no timer. Everyone can vote to skip to the normal vote."}</p>
               <button
                 className="secondary-button"
                 disabled={state.selfSkippedDiscussion || Boolean(me?.eliminated)}
                 onClick={onSkipDiscussion}
               >
-                {state.selfSkippedDiscussion ? "WAITING FOR OTHER PLAYERS" : "VOTE TO SKIP DISCUSSION"}
+                {state.selfSkippedDiscussion ? "WAITING FOR OTHER PLAYERS" : state.round <= 2 ? "VOTE TO CONTINUE" : "VOTE TO SKIP DISCUSSION"}
               </button>
               <div className="chat-log">
-                {state.chat.filter((entry) => entry.round === state.round && !muted.includes(entry.playerId)).map((entry) => (
-                  <div className="chat-message" key={entry.messageId}><b>{entry.name}</b><span>{entry.text}</span>{entry.playerId !== state.selfPlayerId && <button title="Mute player" onClick={() => setMuted((current) => [...current, entry.playerId])}>MUTE</button>}</div>
+                {state.chat.filter((entry) => !muted.includes(entry.playerId)).map((entry) => (
+                  <div className="chat-message" key={entry.messageId}><b>{entry.name} · R{entry.round}</b><span>{entry.text}</span>{entry.playerId !== state.selfPlayerId && <button title="Mute player" onClick={() => setMuted((current) => [...current, entry.playerId])}>MUTE</button>}</div>
                 ))}
-                {!state.chat.some((entry) => entry.round === state.round && !muted.includes(entry.playerId)) && <p className="muted">Discuss the clues here. Avoid typing secret words into chat.</p>}
+                {!state.chat.some((entry) => !muted.includes(entry.playerId)) && <p className="muted">Discuss the clues here. Avoid typing secret words into chat.</p>}
               </div>
               <form className="arcade-chat-form" onSubmit={submitChat}><input value={message} maxLength={240} placeholder="Message everyone…" onChange={(event) => setMessage(event.target.value)} /><button className="primary-button">SEND</button></form>
             </div>
           )}
           {state.phase === "voting" && (
             <div className="vote-grid">
-              {state.players.filter((player) => !player.eliminated && player.playerId !== state.selfPlayerId).map((player) => (
+              {state.round >= 3 && state.players.filter((player) => !player.eliminated && player.playerId !== state.selfPlayerId).map((player) => (
                 <button className="vote-player" key={player.playerId} disabled={state.voted} onClick={() => onVote(player.playerId)}><span>{player.name}</span><small>{state.voted ? "VOTE LOCKED" : "VOTE OUT"}</small></button>
               ))}
-              {state.voted && <p className="notice-message">Your vote is locked. The tally stays hidden until voting ends.</p>}
+              {state.voted && <p className="notice-message">Your vote is locked. Everyone can see your choice.</p>}
+              {state.voteDetails && (
+                <div className="imposter-live-votes" aria-live="polite">
+                  <span className="eyebrow">LIVE VOTES · {state.voteDetails.length}/{state.players.filter((player) => !player.eliminated && player.connected).length}</span>
+                  {state.voteDetails.length
+                    ? state.voteDetails.map((vote) => (
+                      <div key={vote.voterId}>
+                        <span>{state.players.find((player) => player.playerId === vote.voterId)?.name ?? "Unknown"}</span>
+                        <b>→ {state.players.find((player) => player.playerId === vote.targetPlayerId)?.name ?? "Unknown"}</b>
+                      </div>
+                    ))
+                    : <p className="muted">No votes have been cast yet.</p>}
+                </div>
+              )}
             </div>
           )}
           {state.phase === "results" && (
@@ -1172,11 +1189,13 @@ function ImposterMatch({ room, state, error, onClue, onVote, onChat, onSkipDiscu
                   <strong>{votedPlayer.name}</strong>
                   <span>WAS THE IMPOSTER</span>
                 </div>
+              ) : state.voteSkipped ? (
+                <p>Voting was skipped this round. Nobody was eliminated.</p>
               ) : (
                 <p>{votedPlayer ? `${votedPlayer.name} was not an imposter.` : "The vote was tied; nobody was eliminated."}</p>
               )}
               {state.voteCounts && Object.entries(state.voteCounts).map(([id, count]) => <div key={id}><span>{state.players.find((player) => player.playerId === id)?.name ?? "Unknown"}</span><b>{count} vote{count === 1 ? "" : "s"}</b></div>)}
-              {state.voteDetails && <p className="muted">{state.voteDetails.map((vote) => `${state.players.find((player) => player.playerId === vote.voterId)?.name} → ${state.players.find((player) => player.playerId === vote.targetPlayerId)?.name}`).join(" · ")}</p>}
+              {state.voteDetails?.length ? <p className="muted">{state.voteDetails.map((vote) => `${state.players.find((player) => player.playerId === vote.voterId)?.name ?? "Unknown"} → ${state.players.find((player) => player.playerId === vote.targetPlayerId)?.name ?? "Unknown"}`).join(" · ")}</p> : null}
               {winnerTitle && <h3 className="winner-announcement">{winnerTitle}</h3>}
             </div>
           )}
@@ -1192,7 +1211,7 @@ function ImposterMatch({ room, state, error, onClue, onVote, onChat, onSkipDiscu
             </div>
           )}
           <div className="imposter-clues-compact">
-            {state.phase !== "clues" && state.clues.filter((entry) => entry.round === state.round).map((entry, index) => <div className="clue-entry" key={`${entry.playerId}-${index}`}><b>{entry.name}</b><span>{entry.text}</span></div>)}
+            {state.phase !== "clues" && state.clues.map((entry, index) => <div className="clue-entry" key={`${entry.playerId}-${index}`}><b>{entry.name} · ROUND {entry.round}</b><span>{entry.text}</span></div>)}
           </div>
         </div>
         <aside className="imposter-player-panel">
@@ -1204,6 +1223,29 @@ function ImposterMatch({ room, state, error, onClue, onVote, onChat, onSkipDiscu
               {state.phase === "discussion" && player.playerId !== state.selfPlayerId && !player.eliminated && <button onClick={() => onReport(player.playerId)} title={`Report ${player.name}`}>REPORT</button>}
             </div>
           ))}
+          <section className="imposter-history-panel">
+            <span className="eyebrow">DISCUSSION HISTORY</span>
+            <div className="imposter-history-chat" aria-live="polite">
+              {state.chat.filter((entry) => !muted.includes(entry.playerId)).map((entry) => (
+                <p key={entry.messageId}><b>R{entry.round} · {entry.name}</b><span>{entry.text}</span></p>
+              ))}
+              {!state.chat.some((entry) => !muted.includes(entry.playerId)) && <p className="muted">No discussion messages yet.</p>}
+            </div>
+          </section>
+          {state.phase === "voting" && state.round >= 3 && (
+            <div className="imposter-voting-skip">
+              <p className="muted">Everyone active must agree. Skipping ends voting with no elimination.</p>
+              <button
+                className="secondary-button"
+                disabled={state.selfSkippedVoting || state.voted || Boolean(me?.eliminated)}
+                onClick={onSkipVoting}
+              >
+                {state.selfSkippedVoting
+                  ? `WAITING · ${state.votingSkipVotes}/${state.votingSkipRequired}`
+                  : `SKIP VOTING · ${state.votingSkipVotes}/${state.votingSkipRequired}`}
+              </button>
+            </div>
+          )}
           <p className="muted imposter-rules-note">Normals win by eliminating all imposters. Imposters win by reaching parity or surviving the round limit.</p>
         </aside>
       </div>

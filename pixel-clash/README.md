@@ -166,25 +166,101 @@ intentionally does not. Do not point load tests at production.
    `https://pixel-clash-yourname.vercel.app` (no trailing slash).
 3. In Vercel, import the same repository with the project root set to the
    repository root. `vercel.json` builds `web/dist`.
-4. The production client defaults to the deployed Render service. To override
-   it, set `VITE_SOCKET_URL` in Vercel's build environment to the Render
-   service URL (no `/health` path or trailing slash).
+4. The production client defaults to the existing Render service. To select a
+   backend explicitly, set `VITE_SERVER_URL` in Vercel's build environment to
+   that service's base URL (no `/health` path or trailing slash). The legacy
+   `VITE_SOCKET_URL` variable is still supported as a fallback.
 5. Redeploy Vercel after setting the environment variable.
 6. Confirm `https://your-render-service.onrender.com/health` returns JSON with
    `"status":"ok"`, then open the Vercel site in two separate browser sessions
    to create/join a room.
 
-`VITE_SOCKET_URL` is embedded into the client at build time. If it is unset,
-the production client uses the configured Render service rather than the
-Vercel origin. If you override it, redeploy Vercel after changing the variable.
-If the client cannot connect, check that the Render service is healthy and
-`ALLOWED_ORIGINS` exactly matches the Vercel origin.
+`VITE_SERVER_URL` is embedded into the client at build time. If it and
+`VITE_SOCKET_URL` are unset, the production client continues to use the current
+Render service rather than switching traffic to another provider. If you
+override it, redeploy Vercel after changing the variable. If the client cannot
+connect, check that the selected service is healthy and `ALLOWED_ORIGINS`
+includes the Vercel origin.
 
-Socket.IO uses HTTPS/WSS automatically when the Vercel page and Render URL
+Socket.IO uses HTTPS/WSS automatically when the Vercel page and backend URL
 use HTTPS. The Render service currently stores rooms in memory; a Render
 restart ends active rooms, and the browser will ask players to create or join
-again. Use one Render instance for this version because room state is not
+again. Use one instance per provider for this version because room state is not
 shared between instances.
+
+## Prepare a Railway backend
+
+Railway can run the existing realtime backend as a separate service without
+changing or removing the Render service:
+
+1. Create a new Railway service from this repository and leave its **Root
+   Directory** at the repository root (`/`). The server imports shared combat
+   rules from `shared/`, so the repository root must remain available. The
+   Railway configuration is in `railway.json`.
+2. The Railway build command is `npm ci --omit=dev --workspace=server`; the
+   start command is `npm run start --workspace server` (runs
+   `node server/src/index.js`). These commands select the Node.js backend, not
+   the Vite frontend. The service uses Railway's injected `PORT`, binds to
+   `0.0.0.0`, and provides `GET /health`.
+3. Set `NODE_ENV=production` and `ALLOWED_ORIGINS` to the exact Vercel site
+   origin(s), comma-separated with no trailing slashes. Railway supplies
+   `PORT`; do not set a fixed port in the Railway service.
+4. Confirm the Railway service's `/health` endpoint responds successfully.
+   To test the Railway backend from Vercel, set `VITE_SERVER_URL` to its
+   assigned HTTPS base URL and redeploy the Vercel frontend.
+
+The frontend is not switched automatically: until `VITE_SERVER_URL` is set,
+the existing Render fallback remains in use. No traffic is switched and no
+deployment is performed by this configuration. Railway and Render keep
+independent in-memory rooms; players connected to one backend do not share
+rooms with the other. Do not run both backends as one shared deployment or
+expect active matches to migrate between them.
+
+## Supabase accounts and progression
+
+Supabase is optional. Players can continue as guests with the existing local
+profile and multiplayer rooms. Google sign-in enables cloud profile/settings,
+online match history, server-awarded XP and achievements, statistics,
+leaderboards, open-lobby discovery, invitations, and online presence. Supabase
+Realtime is used only for presence and social/progression notifications; live
+game state and combat remain authoritative on the Socket.IO server.
+
+1. Create a Supabase project and configure Google under **Authentication →
+   Providers**. Add the deployed frontend origin and local development URL to
+   the Supabase Auth site URL/redirect allow-list.
+2. Apply [`supabase/migrations/20261218000000_game_accounts.sql`](./supabase/migrations/20261218000000_game_accounts.sql)
+   once in the Supabase SQL Editor (or through your normal migration pipeline).
+   It creates profile/progression/history/social tables, RLS policies,
+   Realtime publication/policies, the auth profile trigger, and the
+   service-role-only idempotent match reward function.
+3. Configure the Vite build environment (local `web/.env` or Vercel) with
+   `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`. The older public
+   `VITE_SUPABASE_ANON_KEY` name is also accepted. These are public client
+   settings, not secrets.
+4. Configure the multiplayer server process separately from the Vite frontend
+   (local server environment, Render, or Railway) with `SUPABASE_URL` and
+   `SUPABASE_SECRET_KEY`. `web/.env` is loaded by Vite and does not pass these
+   server credentials to Node. The Render Blueprint declares both variables as
+   unsynced settings so their secret values are entered in Render. The legacy
+   `SUPABASE_SERVICE_ROLE_KEY` name is supported. This privileged key must
+   remain server-only; never add it to a `VITE_` variable or commit it.
+   Keep the existing `ALLOWED_ORIGINS` set to the frontend origin(s).
+   For local Node development, put these server-only values in the repository
+   root `.env` (based on `.env.example`); the backend loads that file when it
+   exists. Keep the privileged key out of `web/.env`.
+5. Redeploy the frontend and backend after setting their variables. Google
+   OAuth, cloud account APIs, Socket.IO account verification, match rewards,
+   and Realtime require the migration and matching project credentials. With
+   those settings absent, guest play remains available and account endpoints
+   report that accounts are not configured.
+
+The browser sends its Supabase access token to protected `/api` endpoints and
+the Socket.IO handshake. The backend verifies it with Supabase Auth and uses
+the service key only in server code. Match rewards are committed by a
+transactional database function with a unique match ID, so retries do not
+double-award XP or statistics. Disconnects, local/AI games, and frame updates
+do not write match progression. Public lobby discovery excludes password
+rooms; invite links continue to use the existing game room codes.
 
 ## Desktop Python reference
 

@@ -1,5 +1,6 @@
 import { randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { CHARACTERS, PRESET_COSMETICS, createMatch, stepMatch } from "../../shared/combat.js";
+import { matchResult as matchResultForRoom } from "./SupabaseService.js";
 
 const TOKEN_PATTERN = /^[a-zA-Z0-9._-]{16,80}$/;
 const CHARACTER_IDS = new Set(CHARACTERS.map((character) => character.id));
@@ -98,6 +99,7 @@ function sanitizeCosmetics(value = {}, characterId = "blaze") {
 function makePlayer(socket, token, characterId, seat, cosmetics, name, team) {
   return {
     token,
+    userId: socket.data?.authUser?.id ?? null,
     playerId: randomUUID(),
     name,
     socketId: socket.id,
@@ -113,11 +115,12 @@ function makePlayer(socket, token, characterId, seat, cosmetics, name, team) {
 }
 
 export class RoomManager {
-  constructor(io, { now = Date.now, codeGenerator = () => `PX-${randomInt(10000, 100000)}`, metrics } = {}) {
+  constructor(io, { now = Date.now, codeGenerator = () => `PX-${randomInt(10000, 100000)}`, metrics, persistence } = {}) {
     this.io = io;
     this.now = now;
     this.codeGenerator = codeGenerator;
     this.metrics = metrics;
+    this.persistence = persistence;
     this.rooms = new Map();
     this.socketRooms = new Map();
     this.quickMatchRoom = null;
@@ -156,6 +159,10 @@ export class RoomManager {
       lastBroadcastAt: now,
       simulationAccumulator: 0,
       match: null,
+      matchId: null,
+      matchStartedAt: 0,
+      matchEndedAt: 0,
+      persistedMatchId: null,
       rematchVotes: new Set(),
     };
     room.hostPlayerId = room.players[0].playerId;
@@ -332,6 +339,10 @@ export class RoomManager {
     const found = this.findPlayerByToken(token);
     if (!found || this.now() >= found.room.expiresAt) return null;
     const { room, player } = found;
+    if (player.userId && player.userId !== socket.data?.authUser?.id) return null;
+    if (!player.userId && socket.data?.authUser?.id && ["waiting", "lobby"].includes(room.status)) {
+      player.userId = socket.data.authUser.id;
+    }
     const oldSocketId = player.socketId;
     if (oldSocketId && oldSocketId !== socket.id) {
       this.socketRooms.delete(oldSocketId);
@@ -403,6 +414,10 @@ export class RoomManager {
           continue;
         }
         room.status = "fight";
+        room.matchId = randomUUID();
+        room.matchStartedAt = now;
+        room.matchEndedAt = 0;
+        room.persistedMatchId = null;
         room.match = createMatch({
           mode: "online",
           players: room.players.map((player) => ({
@@ -456,6 +471,7 @@ export class RoomManager {
         }
         if (room.match.status === "finished") {
           room.status = "finished";
+          room.matchEndedAt = now;
           room.expiresAt = now + 10 * 60_000;
           this.broadcastRoom(room);
           this.emitMatchState(room);
@@ -496,6 +512,31 @@ export class RoomManager {
 
   broadcastRoom(room) {
     this.io.to(room.code).emit("room:update", this.snapshot(room));
+    this.publishLobbyRoom(room);
+    if (room.status === "finished" && room.matchId && room.persistedMatchId !== room.matchId) {
+      room.matchEndedAt ||= this.now();
+      room.persistedMatchId = room.matchId;
+      const matchResult = this.persistence?.recordMatch(matchResultForRoom(room));
+      if (matchResult) void matchResult.catch((error) => console.error("Could not persist a completed Pixel Clash match", { roomCode: room.code, error }));
+    }
+  }
+
+  syncOpenLobbies() {
+    for (const room of this.rooms.values()) this.publishLobbyRoom(room);
+  }
+
+  publishLobbyRoom(room) {
+    const result = this.persistence?.syncLobbyRoom({
+      code: room.code,
+      gameType: "online",
+      roomName: room.settings.roomName,
+      hostUserId: room.players.find((player) => player.playerId === room.hostPlayerId)?.userId ?? null,
+      players: room.players,
+      maxPlayers: room.settings.maxPlayers,
+      status: room.status,
+      hasPassword: Boolean(room.password),
+    });
+    if (result) void result.catch((error) => console.error("Could not update the public lobby directory", { roomCode: room.code, error }));
   }
 
   emitMatchState(room) {
@@ -523,6 +564,8 @@ export class RoomManager {
 
   destroy(room) {
     this.rooms.delete(room.code);
+    const removed = this.persistence?.removeLobbyRoom(room.code);
+    if (removed) void removed.catch((error) => console.error("Could not remove a public Pixel Clash lobby", { roomCode: room.code, error }));
     if (this.quickMatchRoom === room.code) this.quickMatchRoom = null;
     for (const player of room.players) {
       if (player.socketId) {

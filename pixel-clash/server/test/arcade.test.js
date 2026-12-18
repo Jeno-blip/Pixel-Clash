@@ -240,7 +240,7 @@ test("tank repeated fire requests respect cooldown and never restart the match",
 
 test("imposters receive only the category and each player's role stays private", () => {
   const players = makePlayers(10);
-  const game = createImposterGame(players, { imposters: 2, rounds: 5, votingSeconds: 30, anonymousVotes: true });
+  const game = createImposterGame(players, { imposters: 2, rounds: 5, votingSeconds: 30 });
   const imposters = game.players.filter((player) => player.isImposter);
   const normals = game.players.filter((player) => !player.isImposter);
   assert.equal(imposters.length, 2);
@@ -286,7 +286,6 @@ test("twelve-player Imposter matches assign two imposters and no imposter word",
     rounds: 5,
     clueSeconds: 30,
     votingSeconds: 30,
-    anonymousVotes: true,
   });
   assert.equal(game.players.filter((player) => player.isImposter).length, 2);
   assert.equal(game.players.filter((player) => !player.isImposter).length, 10);
@@ -302,7 +301,6 @@ test("imposter vote ties eliminate nobody", () => {
     rounds: 5,
     clueSeconds: 30,
     votingSeconds: 30,
-    anonymousVotes: true,
   });
   game.phase = "voting";
   game.votes = {
@@ -317,7 +315,7 @@ test("imposter vote ties eliminate nobody", () => {
   assert.equal(result.players.every((player) => !player.eliminated), true);
 });
 
-test("imposter room runs clue, chat, hidden voting, elimination, and winner resolution", () => {
+test("imposter room runs untimed discussion, opening rounds, visible voting, and unanimous skips", () => {
   let now = 5000;
   const io = new FakeIo();
   const manager = new ArcadeRoomManager(io, { now: () => now, codeGenerator: () => "PI-12345" });
@@ -326,9 +324,10 @@ test("imposter room runs clue, chat, hidden voting, elimination, and winner reso
     gameType: "imposter",
     token: "imposter-player-token-00",
     name: "Player 0",
-    settings: { maxPlayers: 4, imposters: 1, rounds: 3 },
+    settings: { maxPlayers: 4, imposters: 1, rounds: 4 },
   }).ok, true);
   assert.equal("discussionSeconds" in manager.rooms.get("PI-12345").settings, false);
+  assert.equal("anonymousVotes" in manager.rooms.get("PI-12345").settings, false);
   for (let index = 1; index < sockets.length; index += 1) {
     assert.equal(manager.join(sockets[index], {
       token: `imposter-player-token-${String(index).padStart(2, "0")}`,
@@ -341,16 +340,26 @@ test("imposter room runs clue, chat, hidden voting, elimination, and winner reso
   const room = manager.rooms.get("PI-12345");
   const roleOwner = room.game.players.find((player) => player.isImposter);
   assert.equal(sockets[0].events.filter((event) => event.event === "arcade:state").at(-1).payload.roles, undefined);
+  const submitAllClues = () => {
+    while (room.game.phase === "clues") {
+      const cluePlayerId = room.game.clueOrder[room.game.clueIndex];
+      const cluePlayer = room.players.find((player) => player.playerId === cluePlayerId);
+      assert.equal(manager.submitClue(io.sockets.sockets.get(cluePlayer.socketId), { text: `Round ${room.game.round} clue` }).ok, true);
+    }
+  };
+  const skipDiscussionUnanimously = () => {
+    for (const socket of sockets.slice(0, -1)) assert.equal(manager.skipDiscussion(socket).ok, true);
+    assert.equal(room.game.phase, "discussion");
+    assert.equal(manager.skipDiscussion(sockets[0]).ok, false);
+    assert.equal(manager.skipDiscussion(sockets[sockets.length - 1]).ok, true);
+  };
   now += 15_001;
   manager.tick();
   assert.equal(room.game.phase, "clues");
-  while (room.game.phase === "clues") {
-    const cluePlayerId = room.game.clueOrder[room.game.clueIndex];
-    const cluePlayer = room.players.find((player) => player.playerId === cluePlayerId);
-    assert.equal(manager.submitClue(io.sockets.sockets.get(cluePlayer.socketId), { text: "A useful clue" }).ok, true);
-  }
+  submitAllClues();
   assert.equal(room.game.phase, "discussion");
   assert.equal(room.game.phaseDeadline, 0);
+  assert.equal(manager.castVote(sockets[0], { targetPlayerId: room.players[1].playerId }).ok, false);
   now += 120_000;
   manager.tick();
   assert.equal(room.game.phase, "discussion");
@@ -359,22 +368,56 @@ test("imposter room runs clue, chat, hidden voting, elimination, and winner reso
   assert.equal(manager.sendChat(sockets[0], { text: "shit happens" }).ok, true);
   assert.equal(room.game.chat[1].text, "**** happens");
 
-  for (const socket of sockets.slice(0, -1)) {
-    assert.equal(manager.skipDiscussion(socket).ok, true);
-  }
+  skipDiscussionUnanimously();
+  assert.equal(room.game.round, 2);
+  assert.equal(room.game.phase, "clues");
+  submitAllClues();
   assert.equal(room.game.phase, "discussion");
-  assert.equal(publicImposterState(room.game, room.players[0].playerId).discussionSkipVotes, 3);
-  assert.equal(manager.skipDiscussion(sockets[0]).ok, false);
-  assert.equal(manager.skipDiscussion(sockets[sockets.length - 1]).ok, true);
+  skipDiscussionUnanimously();
+  assert.equal(room.game.round, 3);
+  assert.equal(room.game.phase, "clues");
+  submitAllClues();
+  assert.equal(room.game.phase, "discussion");
+  skipDiscussionUnanimously();
   assert.equal(room.game.phase, "voting");
 
-  for (const socket of sockets) {
+  const targetFor = (socket) => {
     const player = room.players.find((entry) => entry.socketId === socket.id);
-    const target = player.playerId === roleOwner.playerId
+    return player.playerId === roleOwner.playerId
       ? room.game.players.find((entry) => !entry.isImposter).playerId
       : roleOwner.playerId;
-    assert.equal(manager.castVote(socket, { targetPlayerId: target }).ok, true);
-  }
+  };
+  for (const socket of sockets.slice(0, -1)) assert.equal(manager.skipVoting(socket).ok, true);
+  assert.equal(room.game.phase, "voting");
+  assert.equal(publicImposterState(room.game, room.players[0].playerId).votingSkipVotes, 3);
+  assert.equal(manager.castVote(sockets[0], { targetPlayerId: targetFor(sockets[0]) }).ok, false);
+  assert.equal(manager.skipVoting(sockets[0]).ok, false);
+  assert.equal(manager.skipVoting(sockets[sockets.length - 1]).ok, true);
+  assert.equal(room.game.phase, "results");
+  assert.equal(room.game.lastVotedOut, null);
+  assert.equal(room.game.voteSkipped, true);
+  assert.deepEqual(room.game.voteCounts, {});
+  assert.deepEqual(room.game.voteDetails, []);
+
+  now += 7_001;
+  manager.tick();
+  assert.equal(room.game.round, 4);
+  assert.equal(room.game.phase, "clues");
+  submitAllClues();
+  assert.equal(room.game.phase, "discussion");
+  skipDiscussionUnanimously();
+  assert.equal(room.game.phase, "voting");
+  assert.equal(publicImposterState(room.game, room.players[0].playerId).clues.some((clue) => clue.round === 1), true);
+  assert.equal(publicImposterState(room.game, room.players[0].playerId).chat.some((entry) => entry.round === 1), true);
+
+  assert.equal(manager.castVote(sockets[0], { targetPlayerId: targetFor(sockets[0]) }).ok, true);
+  const liveVotes = sockets[1].events.filter((event) => event.event === "arcade:state").at(-1).payload.voteDetails;
+  assert.deepEqual(liveVotes, [{
+    voterId: room.players.find((player) => player.socketId === sockets[0].id).playerId,
+    targetPlayerId: targetFor(sockets[0]),
+  }]);
+  assert.equal(manager.skipVoting(sockets[0]).ok, false);
+  for (const socket of sockets.slice(1)) assert.equal(manager.castVote(socket, { targetPlayerId: targetFor(socket) }).ok, true);
   assert.equal(room.game.phase, "results");
   assert.equal(room.game.lastVotedOut, roleOwner.playerId);
   assert.equal(room.game.lastVotedWasImposter, true);

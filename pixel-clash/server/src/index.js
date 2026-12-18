@@ -1,10 +1,17 @@
 import express from "express";
+import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { Server } from "socket.io";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
 import { RoomManager } from "./RoomManager.js";
 import { ArcadeRoomManager } from "./ArcadeRoomManager.js";
 import { PerformanceMonitor } from "./PerformanceMonitor.js";
+import { SupabaseService } from "./SupabaseService.js";
+import { accountApi } from "./accountApi.js";
+
+const envPath = fileURLToPath(new URL("../../.env", import.meta.url));
+if (existsSync(envPath)) process.loadEnvFile(envPath);
 
 const port = Number(process.env.PORT ?? 3001);
 const configuredOrigins = (process.env.ALLOWED_ORIGINS ?? "")
@@ -32,6 +39,28 @@ app.get("/health", (_request, response) => {
   response.json({ status: "ok", service: "pixel-clash-realtime" });
 });
 
+const persistence = new SupabaseService();
+app.use("/api", (request, response, next) => {
+  const origin = request.headers.origin;
+  if (origin && !originAllowed(origin)) {
+    response.status(403).json({ error: "Origin is not allowed." });
+    return;
+  }
+  if (origin) {
+    response.setHeader("Access-Control-Allow-Origin", origin);
+    response.setHeader("Vary", "Origin");
+  }
+  response.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+  response.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS");
+  if (request.method === "OPTIONS") {
+    response.sendStatus(204);
+    return;
+  }
+  next();
+});
+app.use(express.json({ limit: "16kb" }));
+app.use("/api", accountApi(persistence));
+
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
   cors: {
@@ -50,8 +79,8 @@ const io = new Server(httpServer, {
 });
 const performanceMonitor = new PerformanceMonitor();
 const performanceMonitoringEnabled = process.env.NODE_ENV !== "production";
-const rooms = new RoomManager(io, { metrics: performanceMonitor });
-const arcadeRooms = new ArcadeRoomManager(io, { metrics: performanceMonitor });
+const rooms = new RoomManager(io, { metrics: performanceMonitor, persistence });
+const arcadeRooms = new ArcadeRoomManager(io, { metrics: performanceMonitor, persistence });
 
 function validPayload(value) {
   return value && typeof value === "object" && !Array.isArray(value);
@@ -81,6 +110,24 @@ function clashRoomConflict(socket, payload) {
 function arcadeRoomConflict(socket, payload) {
   return Boolean(rooms.getPlayer(socket.id).room || rooms.findPlayerByToken(payload?.token));
 }
+
+io.use(async (socket, next) => {
+  const accessToken = socket.handshake.auth?.accessToken;
+  if (accessToken === undefined || accessToken === null || accessToken === "") {
+    next();
+    return;
+  }
+  if (typeof accessToken !== "string" || !persistence.enabled) {
+    next(new Error("Account authentication is unavailable."));
+    return;
+  }
+  try {
+    socket.data.authUser = await persistence.verifyAccessToken(accessToken);
+    next();
+  } catch {
+    next(new Error("Account session is invalid or expired."));
+  }
+});
 
 io.on("connection", (socket) => {
   socket.onAny(() => performanceMonitor.recordSocketEvent());
@@ -238,6 +285,11 @@ io.on("connection", (socket) => {
     acknowledge(callback, arcadeRooms.castVote(socket, validPayload(payload) ? payload : {}));
   });
 
+  socket.on("arcade:imposter:skip-voting", (payload, callback) => {
+    if (!limited(socket, "arcade:imposter:skip-voting", 3, 2_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
+    acknowledge(callback, arcadeRooms.skipVoting(socket));
+  });
+
   socket.on("arcade:imposter:skip", (payload, callback) => {
     if (!limited(socket, "arcade:imposter:skip", 3, 2_000)) return acknowledge(callback, { ok: false, error: "Please slow down." });
     acknowledge(callback, arcadeRooms.skipDiscussion(socket));
@@ -274,15 +326,27 @@ const tickTimer = setInterval(() => {
   }
 }, 1000 / 30);
 tickTimer.unref();
+const lobbyHeartbeatTimer = setInterval(() => {
+  rooms.syncOpenLobbies();
+  arcadeRooms.syncOpenLobbies();
+}, 60_000);
+lobbyHeartbeatTimer.unref();
 
 httpServer.listen(port, "0.0.0.0", () => {
   console.log(`Pixel Clash multiplayer server listening on ${port}`);
 });
 
+let shuttingDown = false;
 function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   clearInterval(tickTimer);
-  io.close(() => {
-    httpServer.close(() => process.exit(0));
+  clearInterval(lobbyHeartbeatTimer);
+  io.close((error) => {
+    if (error) {
+      console.error("Failed to close the multiplayer server cleanly", error);
+      process.exitCode = 1;
+    }
   });
 }
 

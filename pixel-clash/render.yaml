@@ -3,7 +3,8 @@ services:
     name: pixel-clash-realtime
     runtime: node
     plan: starter
-    buildCommand: npm install --omit=dev
+    rootDir: pixel-clash
+    buildCommand: npm ci --omit=dev
     startCommand: npm run start
     healthCheckPath: /health
     envVars:
@@ -12,4 +13,8 @@ services:
       - key: NODE_ENV
         value: production
       - key: ALLOWED_ORIGINS
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SECRET_KEY
         sync: false

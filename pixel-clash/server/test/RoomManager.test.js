@@ -292,6 +292,26 @@ test("disconnected players can resume their seat during the grace period", () =>
   assert.equal(room.players[0].seat, 0);
 });
 
+test("authenticated room identities come from the verified socket and cannot be resumed by another account", () => {
+  const manager = new RoomManager(new FakeIo(), { codeGenerator: () => "PX-54545" });
+  const host = fakeSocket("verified-host");
+  host.data = { authUser: { id: "verified-account-id" } };
+  const created = manager.create(host, {
+    token: "verified-player-token-001",
+    name: "Verified Player",
+  });
+  assert.equal(created.ok, true);
+  assert.equal(manager.rooms.get(created.roomCode).players[0].userId, "verified-account-id");
+
+  const otherAccount = fakeSocket("other-account");
+  otherAccount.data = { authUser: { id: "different-account-id" } };
+  assert.equal(manager.resume(otherAccount, "verified-player-token-001"), null);
+
+  const sameAccount = fakeSocket("same-account");
+  sameAccount.data = { authUser: { id: "verified-account-id" } };
+  assert.equal(manager.resume(sameAccount, "verified-player-token-001").roomCode, created.roomCode);
+});
+
 test("both players can request a rematch and start a fresh round", () => {
   let now = 3_000;
   const manager = new RoomManager(new FakeIo(), {

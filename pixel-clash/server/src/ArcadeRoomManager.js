@@ -1,10 +1,12 @@
 import { randomInt, randomUUID, scryptSync, randomBytes, timingSafeEqual } from "node:crypto";
+import { matchResult as matchResultForRoom } from "./SupabaseService.js";
 import {
   advanceImposterRound,
   advanceReactionTurn,
   applyReactionMove,
   beginImposterVoting,
   castImposterDiscussionSkip,
+  castImposterVotingSkip,
   castImposterVote,
   createImposterGame,
   createReactionGame,
@@ -74,7 +76,6 @@ function normalizeSettings(gameType, settings = {}) {
     votingSeconds: [15, 30, 45, 60].includes(settings.votingSeconds) ? settings.votingSeconds : 30,
     rounds: Number.isInteger(settings.rounds) ? Math.max(2, Math.min(10, settings.rounds)) : 5,
     category: WORD_CATEGORIES_SET.has(settings.category) ? settings.category : "",
-    anonymousVotes: settings.anonymousVotes !== false,
     filterProfanity: settings.filterProfanity !== false,
   };
 }
@@ -87,11 +88,12 @@ function safeRoomName(value, gameType) {
 }
 
 export class ArcadeRoomManager {
-  constructor(io, { now = Date.now, codeGenerator, metrics } = {}) {
+  constructor(io, { now = Date.now, codeGenerator, metrics, persistence } = {}) {
     this.io = io;
     this.now = now;
     this.codeGenerator = codeGenerator ?? ((gameType) => `${gameType === "reaction" ? "PR" : gameType === "tank" ? "TK" : "PI"}-${randomInt(10000, 100000)}`);
     this.metrics = metrics;
+    this.persistence = persistence;
     this.rooms = new Map();
     this.socketRooms = new Map();
     this.chatRate = new Map();
@@ -126,6 +128,10 @@ export class ArcadeRoomManager {
       password: gamePassword,
       status: "lobby",
       game: null,
+      matchId: null,
+      matchStartedAt: 0,
+      matchEndedAt: 0,
+      persistedMatchId: null,
       createdAt: now,
       expiresAt: now + 30 * 60_000,
       recentPairIds: this.recentPairs.get(gameType) ?? [],
@@ -210,6 +216,10 @@ export class ArcadeRoomManager {
       this.recentPairs.set(room.gameType, history);
     }
     room.status = "playing";
+    room.matchId = randomUUID();
+    room.matchStartedAt = this.now();
+    room.matchEndedAt = 0;
+    room.persistedMatchId = null;
     room.expiresAt = this.now() + 60 * 60_000;
     this.broadcastRoom(room);
     this.broadcastState(room);
@@ -222,6 +232,9 @@ export class ArcadeRoomManager {
     if (player.playerId !== room.hostPlayerId) return { ok: false, error: "Only the host can return the room to its lobby." };
     room.status = "lobby";
     room.game = null;
+    room.matchId = null;
+    room.matchStartedAt = 0;
+    room.matchEndedAt = 0;
     room.expiresAt = this.now() + 30 * 60_000;
     for (const entry of room.players) {
       entry.ready = false;
@@ -300,9 +313,30 @@ export class ArcadeRoomManager {
     if (!result.ok) return result;
     room.game = result.game;
     if (this.allActiveImposterDiscussionSkipsIn(room.game)) {
-      room.game = beginImposterVoting(room.game, this.now());
+      room.game = room.game.round <= 2
+        ? advanceImposterRound(room.game, this.now())
+        : beginImposterVoting(room.game, this.now());
     }
+    if (room.game.winner) room.status = "finished";
+    this.syncEliminated(room);
     this.broadcastState(room);
+    if (room.status === "finished") this.broadcastRoom(room);
+    return { ok: true, revision: room.game.revision };
+  }
+
+  skipVoting(socket) {
+    const { room, player } = this.getPlayer(socket.id);
+    if (!room || room.gameType !== "imposter" || room.status !== "playing") return { ok: false, error: "No active Pixel Imposter match." };
+    const result = castImposterVotingSkip(room.game, player?.playerId);
+    if (!result.ok) return result;
+    room.game = result.game;
+    if (this.allActiveImposterVotingSkipsIn(room.game)) {
+      room.game = resolveImposterVote({ ...room.game, votes: {}, voteSkipped: true }, this.now());
+    }
+    this.syncEliminated(room);
+    if (room.game.winner) room.status = "finished";
+    this.broadcastState(room);
+    if (room.status === "finished") this.broadcastRoom(room);
     return { ok: true, revision: room.game.revision };
   }
 
@@ -369,6 +403,7 @@ export class ArcadeRoomManager {
         statePlayer.eliminated = true;
       }
       delete room.game.discussionSkipVotesByPlayerId?.[player.playerId];
+      delete room.game.votingSkipVotesByPlayerId?.[player.playerId];
       if (room.gameType === "reaction") {
         const remaining = room.game.players.filter((entry) => !entry.eliminated);
         room.game.firstPlacementComplete ||= remaining.every((entry) => entry.hasPlaced);
@@ -410,13 +445,18 @@ export class ArcadeRoomManager {
           room.game.phaseDeadline = this.now();
         } else if (room.game.phase === "voting" && this.allActiveImposterVotesIn(room.game)) {
           room.game = resolveImposterVote(room.game, this.now());
+        } else if (room.game.phase === "voting" && this.allActiveImposterVotingSkipsIn(room.game)) {
+          room.game = resolveImposterVote({ ...room.game, votes: {}, voteSkipped: true }, this.now());
         } else if (room.game.phase === "discussion" && this.allActiveImposterDiscussionSkipsIn(room.game)) {
-          room.game = beginImposterVoting(room.game, this.now());
+          room.game = room.game.round <= 2
+            ? advanceImposterRound(room.game, this.now())
+            : beginImposterVoting(room.game, this.now());
         }
+        if (room.game.winner) room.status = "finished";
       }
       this.syncEliminated(room);
       room.game.revision += 1;
-      if (room.game.status === "finished" || room.game.phase === "finished") room.status = "finished";
+      if (room.game.status === "finished" || room.game.phase === "finished" || room.game.winner) room.status = "finished";
       this.broadcastState(room);
     }
     this.broadcastRoom(room);
@@ -428,6 +468,10 @@ export class ArcadeRoomManager {
     const found = this.findPlayerByToken(token);
     if (!found || this.now() >= found.room.expiresAt) return null;
     const { room, player } = found;
+    if (player.userId && player.userId !== socket.data?.authUser?.id) return null;
+    if (!player.userId && socket.data?.authUser?.id && room.status === "lobby") {
+      player.userId = socket.data.authUser.id;
+    }
     if (player.socketId && player.socketId !== socket.id) {
       this.socketRooms.delete(player.socketId);
       this.io.sockets.sockets.get(player.socketId)?.disconnect(true);
@@ -475,12 +519,21 @@ export class ArcadeRoomManager {
     if (room.gameType === "imposter" && room.game) {
       const statePlayer = room.game.players.find((entry) => entry.playerId === player.playerId);
       if (statePlayer) statePlayer.connected = false;
+      delete room.game.votes[player.playerId];
       delete room.game.discussionSkipVotesByPlayerId?.[player.playerId];
+      delete room.game.votingSkipVotesByPlayerId?.[player.playerId];
       if (room.game.phase === "clues" && room.game.clueOrder[room.game.clueIndex] === player.playerId) {
         room.game.phaseDeadline = Math.min(room.game.phaseDeadline, this.now() + 1_000);
       } else if (room.game.phase === "discussion" && this.allActiveImposterDiscussionSkipsIn(room.game)) {
-        room.game = beginImposterVoting(room.game, this.now());
+        room.game = room.game.round <= 2
+          ? advanceImposterRound(room.game, this.now())
+          : beginImposterVoting(room.game, this.now());
+      } else if (room.game.phase === "voting" && this.allActiveImposterVotesIn(room.game)) {
+        room.game = resolveImposterVote(room.game, this.now());
+      } else if (room.game.phase === "voting" && this.allActiveImposterVotingSkipsIn(room.game)) {
+        room.game = resolveImposterVote({ ...room.game, votes: {}, voteSkipped: true }, this.now());
       }
+      if (room.game.winner) room.status = "finished";
     }
     this.broadcastRoom(room);
     if (room.game) this.broadcastState(room);
@@ -580,7 +633,12 @@ export class ArcadeRoomManager {
           game.revision += 1;
           changed = true;
         } else if (game.phase === "discussion" && this.allActiveImposterDiscussionSkipsIn(game)) {
-          room.game = beginImposterVoting(game, now);
+          room.game = game.round <= 2
+            ? advanceImposterRound(game, now)
+            : beginImposterVoting(game, now);
+          changed = true;
+        } else if (game.phase === "voting" && this.allActiveImposterVotingSkipsIn(game)) {
+          room.game = resolveImposterVote({ ...game, votes: {}, voteSkipped: true }, now);
           changed = true;
         } else if (game.phase === "voting" && game.phaseDeadline <= now) {
           room.game = resolveImposterVote(game, now);
@@ -602,7 +660,7 @@ export class ArcadeRoomManager {
           game.revision += 1;
           changed = true;
         }
-        if (game.phase === "voting" && this.allActiveImposterVotesIn(game)) {
+        if (room.game === game && game.phase === "voting" && this.allActiveImposterVotesIn(game)) {
           room.game = resolveImposterVote(game, now);
           changed = true;
         }
@@ -628,6 +686,7 @@ export class ArcadeRoomManager {
   makePlayer(socket, token, name) {
     return {
       token,
+      userId: socket.data?.authUser?.id ?? null,
       playerId: randomUUID(),
       name: name.trim(),
       socketId: socket.id,
@@ -663,6 +722,31 @@ export class ArcadeRoomManager {
 
   broadcastRoom(room) {
     this.io.to(room.code).emit("arcade:room", this.snapshot(room));
+    this.publishLobbyRoom(room);
+    if (room.status === "finished" && room.matchId && room.persistedMatchId !== room.matchId) {
+      room.matchEndedAt ||= this.now();
+      room.persistedMatchId = room.matchId;
+      const matchResult = this.persistence?.recordMatch(matchResultForRoom(room, room.gameType));
+      if (matchResult) void matchResult.catch((error) => console.error("Could not persist a completed arcade match", { roomCode: room.code, gameType: room.gameType, error }));
+    }
+  }
+
+  syncOpenLobbies() {
+    for (const room of this.rooms.values()) this.publishLobbyRoom(room);
+  }
+
+  publishLobbyRoom(room) {
+    const result = this.persistence?.syncLobbyRoom({
+      code: room.code,
+      gameType: room.gameType,
+      roomName: room.roomName,
+      hostUserId: room.players.find((player) => player.playerId === room.hostPlayerId)?.userId ?? null,
+      players: room.players,
+      maxPlayers: room.settings.maxPlayers,
+      status: room.status,
+      hasPassword: Boolean(room.password),
+    });
+    if (result) void result.catch((error) => console.error("Could not update the public arcade lobby directory", { roomCode: room.code, error }));
   }
 
   broadcastState(room) {
@@ -715,6 +799,12 @@ export class ArcadeRoomManager {
       Object.prototype.hasOwnProperty.call(game.discussionSkipVotesByPlayerId ?? {}, player.playerId));
   }
 
+  allActiveImposterVotingSkipsIn(game) {
+    const active = game.players.filter((player) => !player.eliminated && player.connected);
+    return active.length > 0 && active.every((player) =>
+      Object.prototype.hasOwnProperty.call(game.votingSkipVotesByPlayerId ?? {}, player.playerId));
+  }
+
   maybeResolveVote(room) {
     if (this.allActiveImposterVotesIn(room.game)) room.game = resolveImposterVote(room.game, this.now());
   }
@@ -729,6 +819,8 @@ export class ArcadeRoomManager {
 
   destroy(room) {
     this.rooms.delete(room.code);
+    const removed = this.persistence?.removeLobbyRoom(room.code);
+    if (removed) void removed.catch((error) => console.error("Could not remove a public arcade lobby", { roomCode: room.code, error }));
     for (const player of room.players) {
       if (player.socketId) {
         this.socketRooms.delete(player.socketId);
